@@ -69,6 +69,12 @@ export interface DeployOptions {
   workDir: string;
   /** Worker and database name; defaults to grabby-<project folder>. */
   name?: string;
+  /**
+   * The name this project deployed under before (from its saved wrangler
+   * config). Only that collector is ever redeployed in place; a different one
+   * with the same name belongs to another project and is left alone.
+   */
+  ownName?: string;
   origins: string[];
   /** Reuse this project key (from .grabby/config.json); generated when missing. */
   projectKey?: string;
@@ -134,7 +140,8 @@ async function waitForHealth(url: string, timeoutMs: number): Promise<boolean> {
  */
 export async function deployCloudflare(options: DeployOptions, wrangler: WranglerRunner): Promise<DeployResult> {
   const log = options.log ?? ((l: string) => process.stderr.write(`${l}\n`));
-  const name = options.name ?? workerName(path.basename(path.resolve(options.workDir, '..', '..')));
+  const chosen = options.name !== undefined;
+  let name = options.name ?? workerName(path.basename(path.resolve(options.workDir, '..', '..')));
   const origins = [...new Set(options.origins.map(normalizeOrigin))];
   if (origins.length === 0) throw new Error('at least one site origin is needed (e.g. --origin https://your-site.com)');
   if (origins.includes('*')) throw new Error('"*" is not allowed; list the real sites');
@@ -150,17 +157,35 @@ export async function deployCloudflare(options: DeployOptions, wrangler: Wrangle
   }
 
   // 2. The database: reuse it by name, or create it.
-  const findDb = async () => {
+  const listDbs = async () => {
     const list = await wrangler.run(['d1', 'list', '--json']);
     if (list.code !== 0) throw new Error('could not list D1 databases (is more than one Cloudflare account linked? set CLOUDFLARE_ACCOUNT_ID)');
-    return (parseJson<Array<{ name: string; uuid: string }>>(list.stdout) ?? []).find((d) => d.name === name);
+    return parseJson<Array<{ name: string; uuid: string }>>(list.stdout) ?? [];
   };
-  let db = await findDb();
+  const dbs = await listDbs();
+  let db = dbs.find((d) => d.name === name);
+  // A collector with this name may belong to another project (two sites in
+  // folders with the same name). Redeploying it would swap its key and
+  // origins and lock that site's reviewers out, so only reuse it when it is
+  // this project's: deployed from here before, or, on a new computer without
+  // the saved settings, when the site's tag already carries this project's key.
+  const ours = options.ownName ? options.ownName === name : options.projectKey !== undefined;
+  if (db && !ours) {
+    if (chosen) {
+      throw new Error(`a collector called ${name} already exists in your Cloudflare account and isn't this project's. Pick another name with --name`);
+    }
+    const taken = new Set(dbs.map((d) => d.name));
+    let n = 2;
+    while (taken.has(`${name}-${n}`)) n++;
+    log(`[grabby] ${name} is another project's collector; this one will be ${name}-${n}.`);
+    name = `${name}-${n}`;
+    db = undefined;
+  }
   if (!db) {
     log(`[grabby] Creating database ${name}…`);
     const created = await wrangler.run(['d1', 'create', name]);
     if (created.code !== 0) throw new Error(`could not create D1 database ${name}`);
-    db = await findDb();
+    db = (await listDbs()).find((d) => d.name === name);
     if (!db) throw new Error(`created D1 database ${name} but could not find it`);
   }
 

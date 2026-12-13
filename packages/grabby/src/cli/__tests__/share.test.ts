@@ -166,6 +166,15 @@ describe('share', () => {
     expect(args).toEqual(expect.arrayContaining(['--key', 'pk_keepthiskey123', '--rotate-admin']));
   });
 
+  it('passes a chosen collector name to the deploy', async () => {
+    await share({ cwd: dir, origins: ['https://shop.example'], yes: true, noMcp: true, name: 'grabby-shop-staging' });
+    const [args] = runServer.mock.calls[0] as [string[]];
+    expect(args).toEqual(expect.arrayContaining(['--name', 'grabby-shop-staging']));
+    runServer.mockClear();
+    await share({ cwd: dir, yes: true, noMcp: true });
+    expect(runServer.mock.calls[0][0]).not.toContain('--name');
+  });
+
   it('waits for a just-deployed Worker to reach every Cloudflare server', async () => {
     let edgeMisses = 2;
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {

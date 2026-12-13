@@ -70,6 +70,37 @@ describe('deploy to Cloudflare', () => {
     expect(readDeployConfig(workDir)).toMatchObject({ name: 'grabby-shop', projectKey: result.projectKey });
   });
 
+  it("leaves another project's collector with the same name alone and uses the next free name", async () => {
+    const { runner, state, calls } = fakeWrangler();
+    // Another site, in a folder also called "shop", shared first.
+    state.dbs.push({ name: 'grabby-shop', uuid: 'uuid-other' }, { name: 'grabby-shop-2', uuid: 'uuid-other-2' });
+    const lines: string[] = [];
+    const result = await deploy(runner, { log: (l) => lines.push(l) });
+    expect(result).toMatchObject({ worker: 'grabby-shop-3', database: 'uuid-grabby-shop-3' });
+    expect(calls).toContainEqual(['d1', 'create', 'grabby-shop-3']);
+    expect(readDeployConfig(workDir)?.name).toBe('grabby-shop-3');
+    expect(lines.join('\n')).toContain('grabby-shop is another project');
+  });
+
+  it('refuses a chosen name that belongs to another project', async () => {
+    const { runner, state } = fakeWrangler();
+    state.dbs.push({ name: 'grabby-acme', uuid: 'uuid-acme' });
+    await expect(deploy(runner, { name: 'grabby-acme' })).rejects.toThrow(/grabby-acme already exists.*--name/);
+    expect(state.deployed).toBe(0);
+  });
+
+  it("redeploys this project's own collector in place", async () => {
+    const { runner, calls } = fakeWrangler();
+    const first = await deploy(runner);
+    calls.length = 0;
+    // What the CLI passes on a re-run: the saved name, and that it is ours.
+    const again = await deploy(runner, { name: first.worker, ownName: first.worker, projectKey: first.projectKey });
+    expect(again).toMatchObject({ worker: 'grabby-shop', database: first.database });
+    expect(calls.some((c) => c[1] === 'create')).toBe(false);
+    // A saved name that differs from the one asked for is not a licence to take it over.
+    await expect(deploy(runner, { name: 'grabby-shop', ownName: 'grabby-elsewhere', projectKey: first.projectKey })).rejects.toThrow(/isn't this project's/);
+  });
+
   it('re-runs without recreating the database or replacing the admin token', async () => {
     const { runner, calls } = fakeWrangler();
     const first = await deploy(runner);

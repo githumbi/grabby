@@ -25,6 +25,8 @@ export interface ShareOptions {
   rotate?: boolean;
   /** Replace the admin token (Cloudflare). */
   rotateAdmin?: boolean;
+  /** Collector (Worker and database) name in Cloudflare; defaults to grabby-<folder>. */
+  name?: string;
   noMcp?: boolean;
   yes?: boolean;
   dryRun?: boolean;
@@ -225,6 +227,7 @@ export async function share(options: ShareOptions = {}): Promise<void> {
     const key = saved?.projectKey ?? keyInSite;
     if (key) args.push('--key', key);
     if (options.rotateAdmin) args.push('--rotate-admin');
+    if (options.name) args.push('--name', options.name);
     rmSync(resultFile, { force: true });
     const run = await runServer(args, { env: { GRABBY_ADMIN_TOKEN: saved?.adminToken } });
     let result: { url: string; projectKey: string; adminToken?: string; worker: string; database: string };
