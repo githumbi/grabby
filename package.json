@@ -24,5 +24,10 @@
     "@types/node": "^25.9.8",
     "publint": "^0.3.24",
     "turbo": "^2.11.2"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn": ">=7.1.1"
+    }
   }
 }
