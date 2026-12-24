@@ -146,6 +146,7 @@ New feedback is posted within about 20 seconds, one message per burst, each with
 | Update the collector after upgrading Grabby | `npx @githumbi/grabby share` |
 | Turn Slack alerts on or off | `npx @githumbi/grabby alerts --slack <webhook>` / `--off` |
 | Set up on a new computer (the settings aren't in git) | `npx @githumbi/grabby share --rotate-admin` |
+| Give the collector its own name in Cloudflare | `npx @githumbi/grabby share --name grabby-my-app` |
 
 Running `share` again is always safe: it keeps your feedback link, your inbox link and your comments.
 
@@ -155,6 +156,7 @@ Running `share` again is always safe: it keeps your feedback link, your inbox li
 - **No Comment button appears.** Make sure the link ends in `?grabby=` followed by the key `share` printed, and that the deployed page contains the Grabby `<script>`.
 - **The Cloudflare sign-in didn't open, or you're on a server without a browser.** Create an API token in the Cloudflare dashboard and run `share` with `CLOUDFLARE_API_TOKEN=… npx @githumbi/grabby share`. If you belong to several Cloudflare accounts, also set `CLOUDFLARE_ACCOUNT_ID`.
 - **A company network blocks `*.workers.dev`.** Some corporate networks do. Test from another network, or [run the collector on your own server](#run-the-collector-on-your-own-server-instead) under your company's domain.
+- **Two projects in folders with the same name.** Each collector is named after its project folder (`grabby-<folder>`). When that name is already another project's collector in your Cloudflare account, `share` leaves it alone and uses the next free name (`grabby-<folder>-2`). To pick the name yourself, add `--name`.
 - **`share` couldn't find where to add the script.** It prints the tag instead; see [Adding the script by hand](#adding-the-script-by-hand).
 
 ### Run the collector on your own server instead

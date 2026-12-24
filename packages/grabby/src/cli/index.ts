@@ -24,6 +24,7 @@ Usage
       --slack <webhook>        Post new feedback to Slack
       --rotate                 Replace the private inbox link
       --rotate-admin           Replace the admin token
+      --name <name>            Name of the collector in Cloudflare (default grabby-<folder>)
       --no-localhost           Don't accept comments from your local dev server
       --no-mcp                 Don't add the MCP server to .mcp.json
       --yes, --dry-run
@@ -56,6 +57,7 @@ if (command === 'pull') {
       slack: { type: 'string' },
       rotate: { type: 'boolean' },
       'rotate-admin': { type: 'boolean' },
+      name: { type: 'string' },
       'no-localhost': { type: 'boolean' },
       'no-mcp': { type: 'boolean' },
       yes: { type: 'boolean', short: 'y' },
@@ -69,6 +71,7 @@ if (command === 'pull') {
     slack: values.slack,
     rotate: values.rotate,
     rotateAdmin: values['rotate-admin'],
+    name: values.name,
     noLocalhost: values['no-localhost'],
     noMcp: values['no-mcp'],
     yes: values.yes,

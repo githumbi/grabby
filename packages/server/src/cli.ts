@@ -224,6 +224,7 @@ It sets up the collector in your own free Cloudflare account.`);
       const result = await deployCloudflare({
         workDir,
         name: values.name ?? previous?.name,
+        ownName: previous?.name,
         origins: values.origin?.length ? values.origin : previous?.origins ?? [],
         projectKey: values.key ?? previous?.projectKey,
         adminToken: process.env.GRABBY_ADMIN_TOKEN,
