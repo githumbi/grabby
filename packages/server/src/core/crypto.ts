@@ -19,6 +19,11 @@ export async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Names a reviewer's browser to others without giving away its session id, which is its key. */
+export async function publicRef(sessionId: string): Promise<string> {
+  return `pub_${(await sha256Hex(sessionId)).slice(0, 16)}`;
+}
+
 export function base64url(bytes: Uint8Array): string {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);

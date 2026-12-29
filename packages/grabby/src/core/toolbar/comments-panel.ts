@@ -1,15 +1,18 @@
-import type { GrabbyComment } from '../types';
+import type { GrabbyComment, GrabbyReply } from '../types';
 import { addStyles, removeStyles, getUiRoot } from '../ui/root';
 import { h, svgIcon } from '../ui/dom';
 import { safeQuery } from '../utils';
 import { authorLabel } from '../capture/export';
+import { teamName } from '../ui/comment-card';
 import { getScreenshot } from '../storage/screenshot-store';
-import { ICON_DISMISS } from './toolbar-icons';
+import { ICON_DELETE, ICON_DISMISS } from './toolbar-icons';
 import { describeComment } from '../capture/describe';
 import { Z_INDEX_POPOVER, TOOLBAR_POPOVER_OFFSET } from '../constants';
 
 const PANEL_ID = '__grabby-comments__';
 const STYLE_ID = 'comments-panel';
+/** The chosen tab, for this tab session. */
+const TAB_KEY = 'grabby:v1:tab';
 
 export interface CommentsPanel {
   show(comments: GrabbyComment[]): void;
@@ -29,6 +32,8 @@ export interface CommentsPanelCallbacks {
   onClearAll: () => void;
   /** Live mode: forget the stored name so the next comment asks again. */
   onChangeIdentity?: () => void;
+  /** Team view: forget the team link in this browser. */
+  onLeaveTeam?: () => void;
 }
 
 export interface CommentsPanelOptions {
@@ -41,6 +46,20 @@ export interface CommentsPanelOptions {
   showSync?: boolean;
   /** "Jane", "anonymous", or null when identity isn't used. */
   identityLabel?: () => string | null;
+  /** Threads are on: two tabs, and a row opens its thread and shows its last reply and Done. */
+  threads?: () => boolean;
+  /** The viewer is the site's team. */
+  team?: () => boolean;
+  /** The viewer sees everyone's comments (the team, or a site with shared comments). */
+  everyone?: () => boolean;
+  /** Has a reply the viewer hasn't opened. */
+  isUnread?: (comment: GrabbyComment) => boolean;
+  /** Who wrote a reply, as the viewer should read it. */
+  replyLabel?: (comment: GrabbyComment, reply: GrabbyReply) => string;
+  /** Only the author's own rows get a delete button. Default: every row. */
+  isMine?: (comment: GrabbyComment) => boolean;
+  /** The page being viewed, to label comments made on other pages. */
+  currentRoute?: () => string;
 }
 
 const SYNC_LABEL: Record<string, string> = { pending: 'Sending…', sent: 'Sent', failed: 'Not sent' };
@@ -144,6 +163,21 @@ const CSS = `
   }
   .grabby-comment-row:hover .grabby-comment-delete, .grabby-comment-delete:focus-visible { opacity: 1; }
   .grabby-comment-delete:hover { background: var(--grabby-surface, #e2e8f0); color: #dc2626; }
+  /* Reviewers get the word as well, always in view. */
+  .grabby-comment-delete.grabby-comment-delete-word { width: auto; gap: 4px; padding: 0 6px; opacity: 1; color: #b42318; font-family: inherit; font-size: 12px; font-weight: 500; }
+  .grabby-row-done { font-weight: 600; color: #15803d; }
+  .grabby-row-who { font-size: 11px; color: var(--grabby-text-muted, #94a3b8); overflow-wrap: anywhere; }
+  .grabby-row-who strong { font-size: 13px; font-weight: 600; color: var(--grabby-popover-text, #334155); }
+  .grabby-row-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: #dc2626; }
+  .grabby-row-reply { margin-top: 3px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .grabby-panel-tabs { display: flex; gap: 16px; padding: 0 14px; border-bottom: 1px solid var(--grabby-popover-border, #e2e8f0); }
+  .grabby-panel-tabs button {
+    padding: 11px 0 9px; border: 0; border-bottom: 2px solid transparent; background: none; cursor: pointer;
+    font-family: inherit; font-size: 13px; font-weight: 600; color: var(--grabby-toolbar-text, #64748b);
+  }
+  .grabby-panel-tabs button[aria-selected="true"] { color: var(--grabby-popover-text, #334155); border-color: var(--grabby-accent, #2563eb); }
+  .grabby-panel-tabs .grabby-panel-unread { padding: 1px 6px; border-radius: 8px; background: #dc2626; color: #fff; font-size: 11px; }
+  .grabby-comment-row.grabby-comment-resolved .grabby-comment-text { color: var(--grabby-text-muted, #94a3b8); }
   .grabby-sync { font-weight: 600; }
   .grabby-sync-pending { color: #b45309; }
   .grabby-sync-sent { color: #15803d; }
@@ -160,6 +194,9 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
   let panel: HTMLDivElement | null = null;
   let visible = false;
   let objectUrls: string[] = [];
+  let shown: GrabbyComment[] = [];
+  let repliesTab = false;
+  try { repliesTab = sessionStorage.getItem(TAB_KEY) === 'replies'; } catch { /* private mode */ }
 
   function ensurePanel(): HTMLDivElement {
     if (panel?.isConnected) return panel;
@@ -208,54 +245,106 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
         meta.push(document.createTextNode(`<${t.tag}>`));
       }
     }
-    const tail = [showAuthors && !live ? authorLabel(comment.author) : '', formatRelativeTime(comment.createdAt)].filter(Boolean);
-    meta.push(document.createTextNode(` · ${tail.join(' · ')}`));
-    if (options.showSync && comment.sync) {
+    const threads = options.threads?.() === true;
+    const mine = options.isMine?.(comment) ?? true;
+    const route = options.currentRoute?.();
+    const resolved = threads && comment.status === 'resolved';
+    const when = formatRelativeTime(comment.createdAt);
+    const tail = [
+      showAuthors && !live ? authorLabel(comment.author) : '',
+      live && route !== undefined && comment.page.route !== route ? comment.page.route : '',
+      threads ? '' : when,
+    ].filter(Boolean);
+    if (tail.length) meta.push(document.createTextNode(` · ${tail.join(' · ')}`));
+    if (options.showSync && comment.sync && !(threads && (resolved || comment.sync === 'sent'))) {
       meta.push(document.createTextNode(' · '));
       meta.push(h('span', { class: `grabby-sync grabby-sync-${comment.sync}` }, SYNC_LABEL[comment.sync] ?? comment.sync));
     }
 
-    const del = h('button', {
+    let who: HTMLElement | null = null;
+    let reply: HTMLElement | null = null;
+    if (threads) {
+      // To the reviewer who approved it, it is simply done.
+      const state = resolved || (comment.approved && !options.team?.()) ? 'Done' : comment.approved ? 'Client approved' : null;
+      who = h('div', { class: 'grabby-row-who' },
+        h('strong', null, mine ? 'You' : authorLabel(comment.author)), ` · ${when}`,
+        state && ' · ', state && h('span', { class: 'grabby-row-done' }, state),
+        options.isUnread?.(comment) && h('span', { class: 'grabby-row-dot', role: 'img', 'aria-label': 'New reply', title: 'New reply' }),
+      );
+      const last = comment.replies?.at(-1);
+      if (last) reply = h('div', { class: 'grabby-row-reply' }, ...(last.author.role === 'team'
+        ? [h('strong', null, ...teamName(last.author.name)), ' ']
+        : [h('strong', null, `${options.replyLabel?.(comment, last) ?? ''}: `)]), last.text.trim().split('\n')[0]);
+    }
+
+    const del = mine ? h('button', {
       type: 'button',
-      class: 'grabby-comment-delete',
+      class: `grabby-comment-delete${live ? ' grabby-comment-delete-word' : ''}`,
       'aria-label': 'Delete comment',
       title: 'Delete comment',
       onclick: (e: Event) => { e.stopPropagation(); callbacks.onDelete(comment); },
-    }, svgIcon(ICON_DISMISS));
+    }, svgIcon(live ? ICON_DELETE : ICON_DISMISS), live && 'Delete') : null;
 
     const el = h('div', {
       class: 'grabby-comment-row',
       role: 'button',
       tabindex: '0',
-      'aria-label': `Edit comment: ${comment.comment}`,
+      'aria-label': `${threads ? 'Open' : 'Edit'} comment: ${comment.comment}`,
       dataset: { grabbyCommentId: comment.id },
     },
       thumbnail(comment),
       h('div', { class: 'grabby-comment-body' },
+        who,
         h('div', { class: 'grabby-comment-text' }, comment.comment),
+        reply,
         h('div', { class: 'grabby-comment-meta' }, ...meta),
       ),
       del,
     );
-    if (!safeQuery(t.selector)) el.classList.add('grabby-comment-missing');
+    // On another page the element can't be here; that isn't worth dimming.
+    if (!safeQuery(t.selector) && (route === undefined || comment.page.route === route)) el.classList.add('grabby-comment-missing');
+    if (resolved) el.classList.add('grabby-comment-resolved');
     el.addEventListener('mouseenter', () => callbacks.onHover(comment));
     el.addEventListener('mouseleave', () => callbacks.onHover(null));
     el.addEventListener('click', (e) => { e.stopPropagation(); callbacks.onEdit(comment, el); });
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); callbacks.onEdit(comment, el); }
-      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); callbacks.onDelete(comment); }
+      if (mine && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); callbacks.onDelete(comment); }
     });
     return el;
   }
 
-  function render(comments: GrabbyComment[]): void {
+  /** "All feedback" and "With replies". */
+  function tabs(count: number, unread: number): HTMLElement {
+    const tab = (replies: boolean, label: string, ...more: (HTMLElement | false)[]) => h('button', {
+      type: 'button', role: 'tab', 'aria-selected': String(replies === repliesTab), 'data-grabby-tab': replies ? 'replies' : 'all',
+      onclick: (e: Event) => {
+        e.stopPropagation();
+        repliesTab = replies;
+        try { sessionStorage.setItem(TAB_KEY, replies ? 'replies' : 'all'); } catch { /* private mode */ }
+        render(shown);
+        panel?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+      },
+    }, `${label} `, ...more);
+    return h('div', { class: 'grabby-panel-tabs', role: 'tablist' },
+      tab(false, options.everyone?.() ? 'All feedback' : 'Your feedback', h('span', { class: 'grabby-panel-count' }, String(count))),
+      tab(true, 'With replies', unread > 0 && h('span', { class: 'grabby-panel-unread' }, String(unread))),
+    );
+  }
+
+  function render(all: GrabbyComment[]): void {
+    shown = all;
     const el = ensurePanel();
     revokeThumbs();
+    const threads = live && options.threads?.() === true;
+    const withReplies = threads && repliesTab;
+    const newest = (c: GrabbyComment) => c.replies!.at(-1)!.createdAt;
+    const comments = withReplies ? all.filter((c) => c.replies?.length).sort((a, b) => newest(b) - newest(a)) : all;
     const n = comments.length;
     const sessions = new Set(comments.map((c) => (c.author.anonymous ? c.author.sessionId : c.author.name)));
     const showAuthors = sessions.size > 1 || comments.some((c) => !c.author.anonymous);
 
-    const header = h('div', { class: 'grabby-panel-header' },
+    const header = threads ? tabs(all.length, all.filter((c) => options.isUnread?.(c)).length) : h('div', { class: 'grabby-panel-header' },
       h('span', { class: 'grabby-panel-title' }, live ? 'Your feedback' : 'Comments', h('span', { class: 'grabby-panel-count' }, String(n))),
       n > 0 && !live ? h('button', {
         type: 'button',
@@ -267,35 +356,29 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
 
     const list = n === 0
       ? h('div', { class: 'grabby-panel-empty' },
-        h('strong', null, live ? 'Nothing sent yet' : 'No comments yet'),
-        live
+        h('strong', null, withReplies ? 'No replies yet' : live ? 'Nothing sent yet' : 'No comments yet'),
+        withReplies ? null : live
           ? 'Click Comment, then click the part of the page you want to talk about.'
           : 'Click the hand icon (or press Alt+G), then click anything on the page to comment on it.')
       : h('div', { class: 'grabby-panel-list' }, ...comments.map((c) => row(c, showAuthors)));
 
     const who = options.identityLabel?.() ?? null;
-    let footer: HTMLElement | null = null;
-    if (live && who) {
-      footer = h('div', { class: 'grabby-panel-footer' },
-        h('span', null, `Commenting as ${who}`),
+    const footers: HTMLElement[] = [];
+    const footer = (text: string, action: string, attr: string, onAction?: () => void) => {
+      footers.push(h('div', { class: 'grabby-panel-footer' },
+        h('span', null, text),
         h('button', {
           type: 'button',
           class: 'grabby-btn grabby-btn-link',
-          'data-grabby-change-identity': '',
-          onclick: (e: Event) => { e.stopPropagation(); callbacks.onChangeIdentity?.(); },
-        }, 'Change'));
-    } else if (!live && n > 0) {
-      footer = h('div', { class: 'grabby-panel-footer' },
-        h('span', null, 'Click a comment to edit it'),
-        h('button', {
-          type: 'button',
-          class: 'grabby-btn grabby-btn-link',
-          'data-grabby-clear-all': '',
-          onclick: (e: Event) => { e.stopPropagation(); callbacks.onClearAll(); },
-        }, 'Clear all'));
-    }
+          [attr]: '',
+          onclick: (e: Event) => { e.stopPropagation(); onAction?.(); },
+        }, action)));
+    };
+    if (live && options.team?.()) footer('Team view', 'Leave', 'data-grabby-leave-team', callbacks.onLeaveTeam);
+    if (live && who) footer(`Commenting as ${who}`, 'Change', 'data-grabby-change-identity', callbacks.onChangeIdentity);
+    if (!live && n > 0) footer('Click a comment to edit it', 'Clear all', 'data-grabby-clear-all', callbacks.onClearAll);
 
-    el.replaceChildren(header, list, ...(footer ? [footer] : []));
+    el.replaceChildren(header, list, ...footers);
   }
 
   return {

@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomToken } from '../core/crypto';
-import { normalizeOrigin } from '../core/config';
+import { envFlag, normalizeOrigin } from '../core/config';
 
 /**
  * Wrangler, pinned to an exact version at least 7 days old (see CLAUDE.md).
@@ -76,6 +76,8 @@ export interface DeployOptions {
   adminToken?: string;
   /** Replace the admin token even if the Worker already has one. */
   rotateAdmin?: boolean;
+  /** Let reviewers see every comment of the project (GRABBY_SHARED_THREADS). */
+  sharedThreads?: boolean;
   /** Path to the built worker; defaults to the one shipped in this package. */
   workerFile?: string;
   /** Stop after this long waiting for /health (tests pass 0). */
@@ -180,7 +182,7 @@ export async function deployCloudflare(options: DeployOptions, wrangler: Wrangle
     no_bundle: true,
     d1_databases: [{ binding: 'DB', database_name: name, database_id: db.uuid }],
     // Public by design: the key is in every page, and origins are no secret.
-    vars: { GRABBY_PUBLIC_KEY: projectKey, GRABBY_ALLOWED_ORIGINS: origins.join(',') },
+    vars: { GRABBY_PUBLIC_KEY: projectKey, GRABBY_ALLOWED_ORIGINS: origins.join(','), ...(options.sharedThreads ? { GRABBY_SHARED_THREADS: '1' } : {}) },
   }, null, 2)}\n`);
 
   // 4. The admin token is a secret; keep the Worker's unless asked to rotate.
@@ -229,13 +231,14 @@ export async function deployCloudflare(options: DeployOptions, wrangler: Wrangle
 }
 
 /** The saved wrangler config from an earlier deploy, if any. */
-export function readDeployConfig(workDir: string): { name: string; projectKey?: string; origins: string[] } | null {
+export function readDeployConfig(workDir: string): { name: string; projectKey?: string; origins: string[]; sharedThreads: boolean } | null {
   try {
     const cfg = JSON.parse(readFileSync(path.join(workDir, 'wrangler.json'), 'utf8')) as { name: string; vars?: Record<string, string> };
     return {
       name: cfg.name,
       projectKey: cfg.vars?.GRABBY_PUBLIC_KEY,
       origins: (cfg.vars?.GRABBY_ALLOWED_ORIGINS ?? '').split(',').filter(Boolean),
+      sharedThreads: envFlag(cfg.vars?.GRABBY_SHARED_THREADS) ?? false,
     };
   } catch {
     return null;

@@ -1,16 +1,20 @@
-import { formatExport, type DetailLevel } from '@githumbi/grabby/export';
+import { formatExport, type DetailLevel, type GrabbyReply } from '@githumbi/grabby/export';
 import { trimTrailingSlashes, type CollectorConfig, type ProjectConfig } from './config';
-import { randomToken, safeEqual, sha256Hex } from './crypto';
-import { isHttpsUrl, isSlackWebhook, scheduleAlert, sendAlerts, type AlertTargets } from './alerts';
+import { publicRef, randomToken, safeEqual, sha256Hex } from './crypto';
+import { isHttpsUrl, isSlackWebhook, scheduleAlert, sendAlerts, sendReplyAlerts, type AlertEmail, type AlertTargets } from './alerts';
 import { API_HEADERS, LOOPBACK_HOST, RateLimiter, forLog, isLoopbackOrigin, json, readJson, readLimited, text } from './http-util';
+import { teamReplyEmail, type EmailSender } from './email';
 import type { Storage } from './storage';
 import type { ListFilter, StoredComment } from './types';
-import { parseCommentPayload, sniffImage, toStoredShape } from './validate';
+import { ID, MAX_REPLIES, cleanName, parseApprovalPayload, parseCommentPayload, parseEmail, parseReplyPayload, sniffImage, toStoredShape } from './validate';
 import { SERVER_VERSION } from './version';
 
 const MAX_JSON_BYTES = 64 * 1024;
 const DEFAULT_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const LOCAL_PROJECT = 'local';
+/** Sessions one reviewer can ask for at once: their own, plus ones from email links. */
+const MAX_SESSIONS = 5;
+const MAX_THREADS = 500;
 
 /** Who sent a request, as the runtime sees it. */
 export interface Peer {
@@ -44,6 +48,8 @@ export interface HandlerDeps {
   inbox?: InboxAssets;
   /** Alert targets from the environment; they win over ones saved through the API. */
   alerts?: AlertTargets;
+  /** Sends reply emails and owner alerts; without it nothing is emailed. `owner` wins over the saved address. */
+  email?: { send: EmailSender; owner?: string | null };
   /** How long to gather a burst of comments into one alert. Default 20 s. */
   alertDelayMs?: number;
   /** This collector's public address, for links in alerts (default: from the Host header). */
@@ -62,6 +68,10 @@ export interface RouteContext {
   origin: string | null;
   peer: Peer;
 }
+
+/** Who is asking about a thread. A reviewer reaches comments from their own sessions, or their whole project's when comments are shared. */
+type Reviewer = { role: 'reviewer'; project: string; sessions: string[] };
+type ThreadRole = { role: 'team' } | Reviewer;
 
 type Route = (ctx: RouteContext) => Promise<Response> | Response;
 
@@ -104,8 +114,28 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
     return {
       slack: deps.alerts?.slack || await storage.getSetting('alerts.slack'),
       webhook: deps.alerts?.webhook || await storage.getSetting('alerts.webhook'),
+      email: deps.email?.owner || await storage.getSetting('alerts.email'),
     };
   }
+
+  /**
+   * The page a comment was made on, opened at that comment. The origin and
+   * route came from a browser, so a link is only built for a site this
+   * collector is set up for, and only if the route can't lead off it.
+   */
+  function pageLink(c: StoredComment, withSession: boolean): string | null {
+    const project = config.projects.find((p) => p.id === c.projectId);
+    if (!c.origin || !c.page.route.startsWith('/')) return null;
+    if (!project?.allowedOrigins.includes(c.origin) && (config.public || !isLoopbackOrigin(c.origin))) return null;
+    let url: URL;
+    try { url = new URL(c.origin + c.page.route); } catch { return null; }
+    if (url.origin !== c.origin || !/^https?:$/.test(url.protocol)) return null;
+    if (project?.publicKey) url.searchParams.set('grabby', project.publicKey);
+    url.hash = `grabby-c=${c.id}${withSession ? `&grabby-s=${c.author.sessionId}` : ''}`;
+    return url.href;
+  }
+
+  const alertEmail: AlertEmail | undefined = deps.email && { send: deps.email.send, link: (c) => pageLink(c, false) };
 
   function projectForKey(key: string | null): ProjectConfig | null {
     if (!key) return null;
@@ -152,11 +182,45 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
     return ctx.peer.loopback && (!ctx.origin || isLoopbackOrigin(ctx.origin)) ? 'local' : null;
   }
 
+  /** For the thread routes: the team, a reviewer with their sessions, or why neither. */
+  async function authorizeThread(ctx: RouteContext): Promise<ThreadRole | { status: number; error: string }> {
+    const header = ctx.req.headers.get('x-grabby-session');
+    const read = await authorizeRead(ctx);
+    // On this machine a page with a session is a reviewer, as it is on a live site.
+    if (read && (read !== 'local' || header === null)) return { role: 'team' };
+    const sessions = (header ?? '').split(',').map((s) => s.trim());
+    if (sessions.length > MAX_SESSIONS || !sessions.every((s) => ID.test(s))) {
+      return { status: 401, error: 'A team token or a reviewer session is required' };
+    }
+    const auth = authorizeWrite(ctx);
+    return 'error' in auth ? auth : { role: 'reviewer', project: auth.project, sessions };
+  }
+
   function publicView(c: StoredComment) {
     const { screenshotFile: _file, ...rest } = c;
     void _file;
     return rest;
   }
+
+  const owns = (who: Reviewer, c: StoredComment) => who.sessions.some((s) => safeEqual(s, c.author.sessionId));
+
+  /** Whether a reviewer may see and answer this comment. Editing, deleting and screenshots always need its own session. */
+  const reaches = (who: Reviewer, c: StoredComment) => c.projectId === who.project && (Boolean(config.sharedThreads) || owns(who, c));
+
+  /**
+   * A comment as a reviewer may see it. A session id is what lets a browser
+   * edit and delete its comments, so someone else's is replaced by its public
+   * ref, and their email and account id are left out.
+   */
+  async function reviewerView(c: StoredComment, who: Reviewer) {
+    const { origin: _origin, projectId: _project, ...rest } = publicView(c);
+    void _origin; void _project;
+    if (owns(who, c)) return rest;
+    const { name, anonymous, sessionId } = c.author;
+    return { ...rest, author: { name, anonymous, sessionId: await publicRef(sessionId) } };
+  }
+
+  const threadView = async (c: StoredComment, who: ThreadRole) => (who.role === 'team' ? publicView(c) : reviewerView(c, who));
 
   /* ── routes ──────────────────────────────────────────────────────────── */
 
@@ -192,7 +256,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
       const base = await alertBase(ctx.peer);
       waitUntil(scheduleAlert({
         storage, targets: alertTargets, inbox: base ? `${base}/inbox` : null,
-        delayMs: deps.alertDelayMs ?? 20_000, waitUntil, log,
+        delayMs: deps.alertDelayMs ?? 20_000, waitUntil, log, email: alertEmail,
       }).catch((err) => log(`[grabby] alert failed: ${forLog((err as Error).message)}`)));
     }
     return json(result === 'created' ? 201 : 200, { ok: true, id: stored.id });
@@ -236,6 +300,94 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
     return json(200, { ok: true });
   }
 
+  async function getThreads(ctx: RouteContext): Promise<Response> {
+    if (!readLimit.allow(ctx.peer.ip)) return json(429, { error: 'Too many requests' });
+    const who = await authorizeThread(ctx);
+    if ('error' in who) return json(who.status, { error: who.error });
+    const noStore = { 'Cache-Control': 'no-store' };
+    if (who.role === 'reviewer') {
+      const shared = Boolean(config.sharedThreads);
+      const list = await storage.list({ status: 'all', projectId: who.project, ...(shared ? {} : { sessionIds: who.sessions }), limit: MAX_THREADS });
+      return json(200, {
+        role: 'reviewer', shared,
+        me: await Promise.all(who.sessions.map(publicRef)),
+        comments: await Promise.all(list.map((c) => reviewerView(c, who))),
+      }, noStore);
+    }
+    const key = ctx.req.headers.get('x-grabby-key');
+    const project = projectForKey(key);
+    if (key && !project && config.public) return json(401, { error: 'Unknown project key' });
+    const all = await storage.list({ status: 'all', projectId: project?.id ?? (key ? LOCAL_PROJECT : undefined), limit: MAX_THREADS });
+    return json(200, { role: 'team', comments: all.map(publicView) }, noStore);
+  }
+
+  async function postReply(ctx: RouteContext): Promise<Response> {
+    if (!writeLimit.allow(ctx.peer.ip)) return json(429, { error: 'Too many requests' });
+    const who = await authorizeThread(ctx);
+    if ('error' in who) return json(who.status, { error: who.error });
+    const read = await readJson(ctx.req, MAX_JSON_BYTES);
+    if (!read.ok) return json(read.status, { error: read.error });
+    const parsed = parseReplyPayload(read.body);
+    if (!parsed.ok) return json(400, { error: parsed.error });
+
+    const comment = await storage.get(ctx.params.id);
+    // Someone else's comment looks exactly like a missing one.
+    if (!comment || (who.role === 'reviewer' && !reaches(who, comment))) return json(404, { error: 'No such comment' });
+    const { id, text: body, name } = parsed.reply;
+    if (comment.replies?.some((r) => r.id === id)) return json(200, { ok: true, comment: await threadView(comment, who) });
+    const own = who.role === 'reviewer' && owns(who, comment);
+    const session = who.role === 'team' ? null : own ? comment.author.sessionId : who.sessions[0];
+    if (session && !sessionLimit.allow(session)) return json(429, { error: 'Too many requests' });
+    if ((comment.replies?.length ?? 0) >= MAX_REPLIES) return json(409, { error: 'This thread is full' });
+
+    const reply: GrabbyReply = {
+      id, createdAt: Date.now(), text: body,
+      author: { name: own ? cleanName(comment.author.name) : name, role: who.role, ...(session ? { ref: await publicRef(session) } : {}) },
+    };
+    const saved = await storage.addReply(comment.id, reply, { reopen: who.role === 'reviewer' });
+    if (!saved) return json(404, { error: 'No such comment' });
+    log(`[grabby] ${who.role} reply on ${forLog(saved.page.route)}`);
+    (ctx.peer.waitUntil ?? fallbackWaitUntil)(announceReply(ctx.peer, saved, reply)
+      .catch((err) => log(`[grabby] reply alert failed: ${forLog((err as Error).message)}`)));
+    return json(201, { ok: true, comment: await threadView(saved, who) });
+  }
+
+  /** A reviewer marking a comment as done, or taking that back. The team still decides when it is resolved. */
+  async function postApproval(ctx: RouteContext): Promise<Response> {
+    if (!writeLimit.allow(ctx.peer.ip)) return json(429, { error: 'Too many requests' });
+    const who = await authorizeThread(ctx);
+    if ('error' in who) return json(who.status, { error: who.error });
+    if (who.role === 'team') return json(403, { error: 'Only a reviewer can approve; the team resolves comments' });
+    const read = await readJson(ctx.req, 4096);
+    if (!read.ok) return json(read.status, { error: read.error });
+    const parsed = parseApprovalPayload(read.body);
+    if (!parsed.ok) return json(400, { error: parsed.error });
+
+    const comment = await storage.get(ctx.params.id);
+    if (!comment || !reaches(who, comment)) return json(404, { error: 'No such comment' });
+    // A retry keeps the first approval's time and name.
+    if (Boolean(comment.approved) === parsed.approved) return json(200, { ok: true, comment: await reviewerView(comment, who) });
+    const own = owns(who, comment);
+    const saved = await storage.setApproved(comment.id, parsed.approved ? {
+      at: Date.now(),
+      by: parsed.name ?? (own ? cleanName(comment.author.name) : null),
+      ref: await publicRef(own ? comment.author.sessionId : who.sessions[0]),
+    } : null);
+    if (!saved) return json(404, { error: 'No such comment' });
+    log(`[grabby] ${parsed.approved ? 'approved' : 'approval withdrawn'} on ${forLog(saved.page.route)}`);
+    return json(200, { ok: true, comment: await reviewerView(saved, who) });
+  }
+
+  /** A team reply goes to the reviewer; a reviewer's goes to the owner. */
+  async function announceReply(peer: Peer, c: StoredComment, reply: GrabbyReply): Promise<void> {
+    if (reply.author.role === 'team') {
+      if (deps.email && c.author.email) await deps.email.send(teamReplyEmail(c.author.email, c, reply, pageLink(c, true)));
+      return;
+    }
+    const base = await alertBase(peer);
+    await sendReplyAlerts(await alertTargets(), c, reply, base ? `${base}/inbox` : null, log, alertEmail);
+  }
+
   function listFilter(url: URL): ListFilter {
     const raw = url.searchParams.get('status');
     const status: ListFilter['status'] = raw === 'resolved' || raw === 'all' ? raw : 'open';
@@ -272,6 +424,9 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
   route('POST', '/v1/comments', postComment);
   route('POST', '/grab', postComment);
   route('PUT', '/v1/comments/:id/screenshot', putScreenshot);
+  route('GET', '/v1/threads', getThreads);
+  route('POST', '/v1/comments/:id/replies', postReply);
+  route('POST', '/v1/comments/:id/approval', postApproval);
 
   route('GET', '/v1/comments', readRoute(async (ctx) => (
     json(200, { comments: (await storage.list(listFilter(ctx.url))).map(publicView) })
@@ -333,7 +488,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
       public: config.public,
       role,
       projects: config.projects.map((p) => ({ id: p.id, name: p.name, publicKey: p.publicKey, allowedOrigins: p.allowedOrigins })),
-      alerts: { slack: Boolean(targets.slack), webhook: Boolean(targets.webhook) },
+      alerts: { slack: Boolean(targets.slack), webhook: Boolean(targets.webhook), email: Boolean(deps.email && targets.email) },
     });
   }));
 
@@ -350,12 +505,17 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
 
   route('GET', '/v1/admin/alerts', adminRoute(async () => {
     const targets = await alertTargets();
-    return json(200, { slack: targets.slack ?? null, webhook: targets.webhook ?? null, fromEnv: { slack: Boolean(deps.alerts?.slack), webhook: Boolean(deps.alerts?.webhook) } });
+    return json(200, {
+      slack: targets.slack ?? null, webhook: targets.webhook ?? null, email: targets.email ?? null,
+      // False until the collector has an email service: a saved address then does nothing yet.
+      canEmail: Boolean(deps.email),
+      fromEnv: { slack: Boolean(deps.alerts?.slack), webhook: Boolean(deps.alerts?.webhook), email: Boolean(deps.email?.owner) },
+    });
   }));
   route('PUT', '/v1/admin/alerts', adminRoute(async (ctx) => {
     const read = await readJson(ctx.req, 4096);
     if (!read.ok) return json(read.status, { error: read.error });
-    const body = (read.body ?? {}) as { slack?: unknown; webhook?: unknown };
+    const body = (read.body ?? {}) as { slack?: unknown; webhook?: unknown; email?: unknown };
     if (body.slack !== undefined) {
       if (body.slack !== null && (typeof body.slack !== 'string' || !isSlackWebhook(body.slack))) {
         return json(400, { error: 'slack must be a https://hooks.slack.com/… incoming webhook URL, or null' });
@@ -367,6 +527,11 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
         return json(400, { error: 'webhook must be an https:// URL, or null' });
       }
       await storage.setSetting('alerts.webhook', body.webhook);
+    }
+    if (body.email !== undefined) {
+      const email = body.email === null ? null : parseEmail(body.email);
+      if (email === undefined) return json(400, { error: 'email must be one email address, or null' });
+      await storage.setSetting('alerts.email', email);
     }
     return json(200, { ok: true });
   }));
@@ -381,7 +546,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
       framework: 'HTML',
     } as StoredComment;
     const base = await alertBase(ctx.peer);
-    const sent = await sendAlerts(await alertTargets(), [sample], base ? `${base}/inbox` : null, log);
+    const sent = await sendAlerts(await alertTargets(), [sample], base ? `${base}/inbox` : null, log, alertEmail);
     return sent ? json(200, { ok: true }) : json(400, { error: 'No alert target is set, or it did not accept the message' });
   }));
 

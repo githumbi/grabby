@@ -156,7 +156,7 @@ describe('numbered markers', () => {
   });
 });
 
-describe('marker position stays in the browser', () => {
+describe('marker position', () => {
   afterEach(() => {
     disposeUiRoot();
     vi.unstubAllGlobals();
@@ -164,7 +164,7 @@ describe('marker position stays in the browser', () => {
     sessionStorage.clear();
   });
 
-  it('is not sent to the collector', async () => {
+  it('goes to the collector, so the marker comes back in the same spot later', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 201 }));
     vi.stubGlobal('fetch', fetchMock);
     document.body.innerHTML = '<button id="buy">Buy</button>';
@@ -184,7 +184,8 @@ describe('marker position stays in the browser', () => {
     const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/v1/comments'))!;
     const body = JSON.parse(String(call[1]?.body));
     expect(body.comment.comment).toBe('Hi');
-    expect(body.comment).not.toHaveProperty('pin');
+    expect(body.comment.pin).toEqual(api.getComments()[0].pin);
+    expect(body.comment).not.toHaveProperty('sync');
     api.dispose();
   });
 });

@@ -1,9 +1,11 @@
-import { Z_INDEX_POPOVER } from '../constants';
 import { addStyles, hasStyles, removeStyles, getUiRoot, deepActiveElement, isEditableElement } from '../ui/root';
 import { h } from '../ui/dom';
+import { avatar, card, cardFloor, composer } from '../ui/comment-card';
 
 const POPOVER_ID = '__grabby-comment-popover__';
 const STYLE_ID = '__grabby-comment-styles__';
+const WIDTH = 300;
+const MARGIN = 12;
 
 export type CommentMode = 'new' | 'edit';
 
@@ -18,7 +20,8 @@ export interface CommentShowOpts {
   askIdentity?: boolean;
   /** What the comment is about, shown above the text box (e.g. "3 elements: …"). */
   heading?: string;
-  placeholder?: string;
+  /** Who is writing, when a name is known: their avatar goes beside the field. */
+  writer?: string | null;
 }
 
 /** What the commenter chose on the identity step. */
@@ -63,114 +66,32 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
   function injectStyles(): void {
     if (hasStyles(STYLE_ID)) return;
     addStyles(STYLE_ID, `
-      #${POPOVER_ID} {
-        position: fixed;
-        z-index: ${Z_INDEX_POPOVER};
-        background: var(--grabby-popover-bg, #ffffff);
-        border: 1px solid var(--grabby-popover-border, #e2e8f0);
-        border-radius: 12px;
-        box-shadow: 0 8px 24px var(--grabby-popover-shadow, rgba(0, 0, 0, 0.12));
-        width: 300px;
-        padding: 10px;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        pointer-events: auto;
-        animation: grabby-comment-in 0.12s ease;
-      }
-      @keyframes grabby-comment-in {
-        from { opacity: 0; transform: scale(0.96); }
-        to   { opacity: 1; transform: scale(1); }
-      }
-      #${POPOVER_ID} textarea {
-        width: 100%;
-        min-height: 64px;
-        padding: 8px 10px;
-        border: 1px solid var(--grabby-popover-border, #e2e8f0);
-        border-radius: 8px;
-        background: var(--grabby-surface, #f1f5f9);
-        color: var(--grabby-popover-text, #334155);
-        font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        resize: vertical;
-        outline: none;
-        box-sizing: border-box;
-      }
-      #${POPOVER_ID} textarea:focus {
-        border-color: var(--grabby-accent, #2563eb);
-      }
-      #${POPOVER_ID} textarea::placeholder {
-        color: var(--grabby-text-muted, #94a3b8);
-      }
-      #${POPOVER_ID} .grabby-cp-title { font: 600 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--grabby-popover-text, #334155); }
-      #${POPOVER_ID} .grabby-cp-sub { font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--grabby-text-muted, #94a3b8); }
-      #${POPOVER_ID} .grabby-cp-name {
-        width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; outline: none;
-        border: 1px solid var(--grabby-popover-border, #e2e8f0); background: var(--grabby-surface, #f1f5f9);
-        color: var(--grabby-popover-text, #334155); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      }
-      #${POPOVER_ID} .grabby-cp-name:focus { border-color: var(--grabby-accent, #2563eb); }
-      #${POPOVER_ID} .grabby-cp-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
-      #${POPOVER_ID} .grabby-cp-post {
-        font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 8px 14px; border-radius: 8px; cursor: pointer;
-        border: 1px solid var(--grabby-accent, #2563eb); background: var(--grabby-accent, #2563eb); color: #fff;
-      }
-      #${POPOVER_ID} .grabby-cp-link {
-        font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 8px 4px; border: none;
-        background: transparent; color: var(--grabby-text-muted, #64748b); cursor: pointer; text-decoration: underline;
-      }
-      #${POPOVER_ID} .grabby-cp-heading {
-        font: 600 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        color: #15803d;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      #${POPOVER_ID} .grabby-cp-edit-actions { display: flex; align-items: center; gap: 6px; }
-      #${POPOVER_ID} .grabby-cp-edit-actions .grabby-cp-spacer { flex: 1; }
-      #${POPOVER_ID} .grabby-cp-delete {
-        font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 8px 6px; border: none;
-        border-radius: 8px; background: transparent; color: #b91c1c; cursor: pointer;
-      }
-      #${POPOVER_ID} .grabby-cp-delete:hover { background: rgba(185, 28, 28, 0.08); }
-      #${POPOVER_ID} .grabby-cp-cancel {
-        font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 8px 10px; border: none;
-        border-radius: 8px; background: transparent; color: var(--grabby-text-muted, #64748b); cursor: pointer;
-      }
-      #${POPOVER_ID} .grabby-cp-cancel:hover { background: var(--grabby-surface, #f1f5f9); }
-      #${POPOVER_ID} .grabby-cp-hint {
-        font-size: 11px;
-        color: var(--grabby-text-muted, #94a3b8);
-        white-space: nowrap;
-        text-align: right;
-      }
+      #${POPOVER_ID} { width: ${WIDTH}px; padding: 10px; gap: 8px; }
+      #${POPOVER_ID} .grabby-cp-heading { font-weight: 400; color: var(--c-soft); }
+      #${POPOVER_ID} .grabby-cp-title { font-weight: 600; }
     `);
   }
 
-  function ensurePopover(): HTMLDivElement {
-    if (popover) return popover;
-    injectStyles();
-    popover = document.createElement('div');
-    popover.id = POPOVER_ID;
-    popover.setAttribute('role', 'dialog');
-    popover.setAttribute('aria-label', 'Comment');
-    textarea = document.createElement('textarea');
-    textarea.placeholder = 'What should change here?';
-    textarea.rows = 3;
-    const hint = document.createElement('span');
-    hint.className = 'grabby-cp-hint';
-    hint.textContent = '↵ save · Esc cancel · ⇧↵ newline';
-    popover.appendChild(textarea);
-    popover.appendChild(hint);
-    getUiRoot().appendChild(popover);
-    return popover;
+  const act = (fn: () => void) => (e: Event) => { e.stopPropagation(); fn(); };
+
+  function cancel(): void {
+    const ctx = currentCtx;
+    doHide();
+    callbacks.onCancel(ctx);
+  }
+
+  /** As the box grows (more lines, the name step), keep its end on the screen. */
+  function keepOnScreen(): void {
+    if (!popover) return;
+    const max = cardFloor() - popover.offsetHeight;
+    if (parseFloat(popover.style.top) > max) popover.style.top = `${Math.max(MARGIN, max)}px`;
   }
 
   function position(el: HTMLDivElement, anchor: Element | null, box?: CommentShowOpts['anchorBox']): void {
     const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const fW = 300;
-    const fH = 120;
+    const floor = cardFloor();
+    const fW = WIDTH;
+    const fH = el.offsetHeight || 48;
     if (!anchor && !box) {
       el.style.left = '50%';
       el.style.top = '24px';
@@ -185,14 +106,14 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
     } else if (rect.left - 16 - fW >= 0) {
       left = rect.left - 16 - fW;
       top = rect.top + rect.height / 2 - fH / 2;
-    } else if (rect.bottom + 12 + fH <= vh) {
+    } else if (rect.bottom + 12 + fH <= floor) {
       left = Math.max(12, Math.min(rect.left, vw - fW - 12));
       top = rect.bottom + 12;
     } else {
       left = Math.max(12, Math.min(rect.left, vw - fW - 12));
       top = Math.max(12, rect.top - 12 - fH);
     }
-    top = Math.max(12, Math.min(top, vh - fH - 12));
+    top = Math.max(12, Math.min(top, floor - fH));
     el.style.transform = '';
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
@@ -213,23 +134,21 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
 
   /** Editing a saved comment: Delete, Cancel and Save, since it's opened by a click. */
   function editActions(): HTMLDivElement {
-    const act = (fn: () => void) => (e: Event) => { e.stopPropagation(); fn(); };
-    const cancel = () => {
-      const ctx = currentCtx;
-      doHide();
-      callbacks.onCancel(ctx);
-    };
     const del = () => {
       const ctx = currentCtx;
       doHide();
       callbacks.onDelete?.(ctx);
     };
-    return h('div', { class: 'grabby-cp-edit-actions' },
+    return h('div', { class: 'grabby-cp-actions' },
       callbacks.onDelete ? h('button', { type: 'button', class: 'grabby-cp-delete', 'data-grabby-delete': '', onclick: act(del) }, 'Delete') : null,
       h('span', { class: 'grabby-cp-spacer' }),
-      h('button', { type: 'button', class: 'grabby-cp-cancel', 'data-grabby-cancel': '', onclick: act(cancel) }, 'Cancel'),
+      h('button', { type: 'button', 'data-grabby-cancel': '', onclick: act(cancel) }, 'Cancel'),
       h('button', { type: 'button', class: 'grabby-cp-post', 'data-grabby-save': '', onclick: act(save) }, 'Save'),
     );
+  }
+
+  function post(): void {
+    finish({ name: nameInput?.value.trim() || null });
   }
 
   function finish(identity?: IdentityChoice): void {
@@ -250,22 +169,21 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
     stage = 'identity';
     nameInput = h('input', {
       type: 'text',
-      class: 'grabby-cp-name',
       placeholder: 'Your name',
       maxlength: '80',
       autocomplete: 'name',
       'aria-label': 'Your name',
     });
-    const post = () => finish({ name: nameInput?.value.trim() || null });
     popover.replaceChildren(
       h('div', { class: 'grabby-cp-title' }, 'Thanks! Who is this from?'),
-      h('div', { class: 'grabby-cp-sub' }, 'Your name helps the team follow up. It\'s remembered in this browser.'),
       nameInput,
       h('div', { class: 'grabby-cp-actions' },
-        h('button', { type: 'button', class: 'grabby-cp-link', 'data-grabby-anonymous': '', onclick: (e: Event) => { e.stopPropagation(); finish({ name: null }); } }, 'Post anonymously'),
-        h('button', { type: 'button', class: 'grabby-cp-post', 'data-grabby-post': '', onclick: (e: Event) => { e.stopPropagation(); post(); } }, 'Post'),
+        h('span', { class: 'grabby-cp-spacer' }),
+        h('button', { type: 'button', 'data-grabby-anonymous': '', onclick: act(() => finish({ name: null })) }, 'Post anonymously'),
+        h('button', { type: 'button', class: 'grabby-cp-post', 'data-grabby-post': '', onclick: act(post) }, 'Post'),
       ),
     );
+    keepOnScreen();
     nameInput.focus();
   }
 
@@ -277,13 +195,14 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopImmediatePropagation();
-          const ctx = currentCtx;
-          doHide();
-          callbacks.onCancel(ctx);
+          cancel();
         } else if (e.key === 'Enter' && deepActiveElement() === nameInput) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          finish({ name: nameInput?.value.trim() || null });
+          post();
+        } else if (deepActiveElement() === nameInput) {
+          // Typing a name must not trigger the host page's shortcuts.
+          e.stopImmediatePropagation();
         }
         return;
       }
@@ -294,6 +213,11 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
       const active = deepActiveElement();
       if (active !== textarea) {
         if (isEditable(active)) return;
+        // Delete, Cancel and Save act on their own keys.
+        if (active && popover?.contains(active) && e.key !== 'Escape') {
+          e.stopImmediatePropagation();
+          return;
+        }
         textarea.focus();
       }
       e.stopImmediatePropagation();
@@ -302,9 +226,7 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
         save();
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        const ctx = currentCtx;
-        doHide();
-        callbacks.onCancel(ctx);
+        cancel();
       }
     };
     document.addEventListener('keydown', keydownHandler, true);
@@ -330,17 +252,27 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
   return {
     show(opts: CommentShowOpts): void {
       doHide();
-      const el = ensurePopover();
+      injectStyles();
+      const edit = opts.mode === 'edit';
       initialValue = opts.initialValue ?? '';
-      textarea!.value = initialValue;
       currentCtx = { mode: opts.mode, entryId: opts.entryId };
-      askIdentity = opts.askIdentity === true && opts.mode === 'new';
+      askIdentity = opts.askIdentity === true && !edit;
       visible = true;
-      textarea!.placeholder = opts.placeholder ?? 'What should change here?';
-      if (opts.heading) {
-        el.prepend(h('div', { class: 'grabby-cp-heading', title: opts.heading }, opts.heading));
-      }
-      if (opts.mode === 'edit') el.appendChild(editActions());
+      const box = composer({
+        placeholder: 'Add a comment',
+        value: initialValue,
+        avatar: opts.writer ? avatar(opts.writer) : null,
+        // Editing has Save instead.
+        send: edit ? undefined : { attr: 'data-grabby-send', run: save },
+        onInput: keepOnScreen,
+      });
+      textarea = box.field;
+      const el = popover = card({ id: POPOVER_ID, role: 'dialog', 'aria-label': 'Comment' });
+      if (opts.heading) el.append(h('div', { class: 'grabby-cp-heading', title: opts.heading }, opts.heading));
+      el.append(box.row);
+      if (edit) el.append(editActions());
+      getUiRoot().appendChild(el);
+      box.sync();
       position(el, opts.anchor, opts.anchorBox);
       attachKey();
       // Focus now rather than only on a frame: an occluded or backgrounded tab

@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
+import type { GrabbyReply } from '@githumbi/grabby/export';
 import type { CommentStore } from '../store';
-import type { ListFilter, StoredComment } from '../core/types';
+import type { Approval, ListFilter, StoredComment } from '../core/types';
 import type { ScreenshotMeta, Storage } from '../core/storage';
 
 /**
@@ -19,7 +20,9 @@ export class FileStorage implements Storage {
   async list(filter?: ListFilter) { return this.store.list(filter); }
   async get(id: string) { return this.store.get(id); }
   upsert(comment: StoredComment) { return this.store.upsert(comment); }
+  addReply(id: string, reply: GrabbyReply, opts?: { reopen?: boolean }) { return this.store.addReply(id, reply, opts); }
   setStatus(ids: string[], status: 'open' | 'resolved') { return this.store.setStatus(ids, status); }
+  setApproved(id: string, approved: Approval | null) { return this.store.setApproved(id, approved); }
   remove(ids: string[]) { return this.store.remove(ids); }
   async stats(projectId?: string) { return this.store.stats(projectId); }
 

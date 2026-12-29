@@ -3,6 +3,7 @@ import type {
   GrabbyOptions,
   GrabbyAPI,
   GrabbyComment,
+  GrabbyReply,
   Plugin,
   ComponentResolver,
   SourceResolver,
@@ -22,9 +23,11 @@ import { createToolbarRenderer } from './toolbar/toolbar-renderer';
 import { createCommentsPanel } from './toolbar/comments-panel';
 import { createCommentPopover } from './toolbar/comment-popover';
 import { createCopySheet, type CopyMode } from './toolbar/copy-sheet';
-import { createFinishSheet, type ReviewCounts } from './toolbar/finish-sheet';
 import { createCoachMark } from './toolbar/coach-mark';
 import { createOutbox, type Outbox, type SyncState } from './sync/outbox';
+import { createThreads, type ThreadList } from './sync/threads';
+import { createThreadPopover, type ThreadView } from './toolbar/thread-popover';
+import { consumeDeepLink, queueOpen, type DeepLink } from './live/deep-link';
 import { consumeFeedbackLink, startFeedbackSession, endFeedbackSession } from './live/activation';
 import { getScreenshot } from './storage/screenshot-store';
 import { createFreezeOverlay } from './overlay/freeze-overlay';
@@ -40,10 +43,10 @@ import { loadHistory, saveHistory, clearPersistedHistory, flushPendingWrite } fr
 import { putScreenshot, deleteScreenshots } from './storage/screenshot-store';
 import { captureTarget, captureMember } from './capture/capture';
 import { captureScreenshot, disposeScreenshotSandbox, type Screenshot } from './capture/screenshot';
-import { formatExport } from './capture/export';
+import { authorLabel, formatExport } from './capture/export';
 import { sanitizeRoute } from './capture/redact';
 import { disposeStyleBaseline } from './capture/styles';
-import { randomId, currentAuthor, loadIdentity, saveIdentity, clearIdentity, getSessionId } from './identity/session';
+import { randomId, currentAuthor, loadIdentity, saveIdentity, clearIdentity, getSessionId, allSessionIds, setTeamToken } from './identity/session';
 import { composeAdapters, DEFAULT_ADAPTERS } from './adapters';
 import { isNoiseClass } from './capture/preview';
 
@@ -51,6 +54,24 @@ const MAX_COMMENTS = 200;
 const LEVEL_KEY = 'grabby:v1:level';
 /** How long an Undo stays on offer after comments are cleared or deleted. */
 const UNDO_MS = 8000;
+/** How often an open toolbar asks the collector for new replies. */
+const THREADS_POLL_MS = 60_000;
+/** Replies already opened in this browser, by comment id, so new ones can be flagged. */
+const SEEN_KEY = 'grabby:v1:seen';
+/** The collector returns at most this many comments; a full page may be missing some. */
+const THREADS_PAGE = 500;
+/** 3s for a page that has just loaded to render; 1.5s when it was already open. */
+const ARRIVE_LOOKS = 10;
+const HERE_LOOKS = 5;
+
+function loadSeen(): Record<string, number> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '{}') as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, number> : {};
+  } catch {
+    return {};
+  }
+}
 
 function getDefaultOptions(): GrabbyOptions {
   return {
@@ -215,6 +236,38 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   const identityMode = merged.identity ?? (live ? 'ask' : 'none');
   let identifiedUser: { id?: string; name: string } | null = null;
 
+  // Threads: replies under a comment, kept by the collector (live mode only).
+  const deepLink: DeepLink = live ? consumeDeepLink() : { commentId: null, team: false };
+  /** A comment to scroll to and open once it is on the page (from a link, or the list). */
+  let openWhenReady: string | null = deepLink.commentId;
+  let openTries = 0;
+  /** Looks (300ms apart) for its element on the right page before the thread opens without one. */
+  let openLooks = ARRIVE_LOOKS;
+  /** Already sent to that comment's page once; a site that redirects must not be sent there again. */
+  let openMoved = !!deepLink.arrived;
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The collector answered /v1/threads; older collectors don't, and nothing changes for them. */
+  let threadsOn = false;
+  /** Other people's comments, for the team or on a site with shared comments. They stay in memory. */
+  let remote: GrabbyComment[] = [];
+  /** Reviewers see everyone's comments here; undefined when the collector is too old to say (or take an approval). */
+  let shared: boolean | undefined;
+  /** Public refs of this reviewer's sessions, to tell their replies from other people's. */
+  let myRefs: string[] = [];
+  let seen = loadSeen();
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let disposed = false;
+  const threads = live && merged.server
+    ? createThreads({
+      server: merged.server,
+      projectKey: merged.projectKey,
+      onTeamRejected() {
+        dropRemote();
+        showToast('This team link no longer works. Open the latest one.');
+      },
+    })
+    : null;
+
   setStyleNonce(merged.styleNonce);
   const store = createStore(merged);
 
@@ -257,8 +310,8 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   // Elements commented on in this page view, so markers survive selectors
   // that change between renders (generated ids, say).
   const commentedElements = new Map<string, Element>();
-  /** A comment opened from its marker (not the list) is being edited. */
-  let editingFromMarker = false;
+  /** The comment whose thread or edit box was opened from its marker (not the list). */
+  let editingFromMarker: string | null = null;
   let level = loadLevel(merged.detailLevel);
   // Close shrinks the toolbar to a corner button; remembered for the tab.
   let collapsed = loadCollapsed();
@@ -273,22 +326,334 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     return store.state.toolbar.comments;
   }
 
+  /** Everything this person may see: their own comments and, for the team or when shared, everyone else's. */
+  function allComments(): GrabbyComment[] {
+    if (!remote.length) return [...comments()];
+    return [...comments(), ...remote].sort((a, b) => b.createdAt - a.createdAt);
+  }
+
   function setComments(next: GrabbyComment[]): void {
     store.state.toolbar = { ...store.state.toolbar, comments: next };
     toolbar.update(store.state);
-    commentsPanel.refresh(next);
-    finishSheet.update(reviewCounts());
+    commentsPanel.refresh(allComments());
+    refreshThread();
   }
 
-  function reviewCounts(): ReviewCounts {
-    const list = comments();
-    const count = (state: SyncState) => list.filter((c) => c.sync === state).length;
-    return { total: list.length, sent: count('sent'), pending: count('pending'), failed: count('failed') };
+  function isOwn(c: GrabbyComment): boolean {
+    return comments().some((x) => x.id === c.id);
+  }
+
+  // --- Threads ---
+  function myRole(): 'team' | 'reviewer' {
+    return threads?.isTeam() ? 'team' : 'reviewer';
+  }
+
+  function seesEveryone(): boolean {
+    return myRole() === 'team' || shared === true;
+  }
+
+  /** Written by this reviewer. Replies from before refs existed are by the comment's author. */
+  function isMyReply(c: GrabbyComment, r: GrabbyReply): boolean {
+    return r.author.role === 'reviewer' && (r.author.ref ? myRefs.includes(r.author.ref) : isOwn(c));
+  }
+
+  function replyLabel(c: GrabbyComment, r: GrabbyReply): string {
+    const { role, ref, name } = r.author;
+    if (role === 'team') return name ?? 'Team';
+    if (isMyReply(c, r)) return 'You';
+    if (!name && !ref) return authorLabel(c.author);
+    return authorLabel({ name, anonymous: !name, sessionId: ref ?? '' });
+  }
+
+  /** Someone replied since this thread was last opened here. */
+  function isUnread(c: GrabbyComment): boolean {
+    const replies = c.replies;
+    if (!threadsOn || !replies?.length) return false;
+    const last = replies[replies.length - 1];
+    const fromMe = myRole() === 'team' ? last.author.role === 'team' : isMyReply(c, last);
+    return !fromMe && replies.length > (seen[c.id] ?? 0);
+  }
+
+  function markSeen(c: GrabbyComment): void {
+    const n = c.replies?.length ?? 0;
+    if ((seen[c.id] ?? 0) === n) return;
+    // Forget comments that no longer exist, so this never grows without bound.
+    const known = new Set(allComments().map((x) => x.id));
+    seen = Object.fromEntries(Object.entries(seen).filter(([id]) => known.has(id)));
+    seen[c.id] = n;
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch { /* storage unavailable */ }
+    toolbar.update(store.state);
+    markers.refresh();
+  }
+
+  const threadSig = (c: GrabbyComment) => JSON.stringify([c.status, c.approved, c.replies ?? []]);
+
+  /** A local comment with the collector's status, approval and replies. */
+  function withThread(local: GrabbyComment, server: GrabbyComment): GrabbyComment {
+    const { replies: _old, approved: _was, ...rest } = local;
+    void _old; void _was;
+    return { ...rest, status: server.status, ...collectorFields(server) };
+  }
+
+  /** What only the collector writes. */
+  function collectorFields(c: GrabbyComment): Pick<GrabbyComment, 'replies' | 'approved'> {
+    return { ...(c.replies?.length ? { replies: c.replies } : {}), ...(c.approved ? { approved: c.approved } : {}) };
+  }
+
+  /** A comment as the collector holds it, turned into one this browser can keep. */
+  function fromServer(c: GrabbyComment, own: boolean): GrabbyComment {
+    return {
+      id: c.id, createdAt: c.createdAt, updatedAt: c.updatedAt, status: c.status, comment: c.comment,
+      author: c.author, page: c.page, target: c.target, screenshot: null, framework: c.framework,
+      ...(own ? { sync: 'sent' as const } : {}),
+      ...(c.pin ? { pin: c.pin } : {}),
+      ...(c.members?.length ? { members: c.members } : {}),
+      ...(c.area ? { area: c.area } : {}),
+      ...collectorFields(c),
+    };
+  }
+
+  /**
+   * Brings this browser in line with the collector: replies and Done arrive
+   * on the reviewer's comments, comments from an earlier visit (or another
+   * device) come back, ones the team removed go, and whoever may see everyone's gets them.
+   */
+  function applyThreads(list: ThreadList): void {
+    // Dots, badge and tabs depend on these even when no comment changed.
+    const modeChanged = !threadsOn || shared !== list.shared;
+    threadsOn = true;
+    shared = list.shared;
+    myRefs = list.me ?? [];
+    if (list.comments.length) coachMark.dismiss();
+    const sessions = new Set(allSessionIds());
+    const byId = new Map(list.comments.map((c) => [c.id, c]));
+    const complete = list.comments.length < THREADS_PAGE;
+    const now = Date.now();
+    let changed = false;
+
+    const kept: GrabbyComment[] = [];
+    for (const c of comments()) {
+      const server = byId.get(c.id);
+      if (server) {
+        if (threadSig(c) !== threadSig(server)) {
+          changed = true;
+          kept.push(withThread(c, server));
+        } else kept.push(c);
+        continue;
+      }
+      // Sent a while ago and gone from the collector: the team removed it.
+      const removedByTeam = complete && c.sync === 'sent' && !outbox?.isQueued(c.id) && now - c.updatedAt > 60_000;
+      if (removedByTeam) {
+        changed = true;
+        commentedElements.delete(c.id);
+        commentedMembers.delete(c.id);
+      } else kept.push(c);
+    }
+
+    const have = new Set(kept.map((c) => c.id));
+    let latest: GrabbyComment | null = null;
+    for (const c of list.comments) {
+      if (have.has(c.id) || !sessions.has(c.author.sessionId) || outbox?.isQueued(c.id)) continue;
+      kept.push(fromServer(c, true));
+      have.add(c.id);
+      changed = true;
+      if (!latest || c.createdAt > latest.createdAt) latest = c;
+    }
+    // Their own comments on a new device say who they are, so don't ask again. Only when
+    // comments come back, not on every load: "Change name" must keep asking.
+    if (latest && list.role !== 'team' && shouldAskIdentity()) {
+      const { name, anonymous } = latest.author;
+      saveIdentity({ name, anonymous });
+    }
+
+    // Their own that aren't in `have` are being deleted.
+    const others = seesEveryone() ? list.comments.filter((c) => !have.has(c.id) && !sessions.has(c.author.sessionId)).map((c) => fromServer(c, false)) : [];
+    const othersChanged = others.length !== remote.length || others.some((c, i) => c.id !== remote[i].id || threadSig(c) !== threadSig(remote[i]) || c.comment !== remote[i].comment);
+    remote = others;
+
+    if (changed) {
+      setComments(kept.sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_COMMENTS));
+    } else if (othersChanged || modeChanged) {
+      refreshViews();
+    }
+    scheduleOpen(0);
+  }
+
+  function loadThreads(): void {
+    if (!threads || disposed) return;
+    void threads.load().then((list) => {
+      // A team list still on its way when the viewer left team view is dropped.
+      if (list && !disposed && (list.role !== 'team' || threads.isTeam())) applyThreads(list);
+    });
+  }
+
+  function refreshViews(): void {
+    toolbar.update(store.state);
+    commentsPanel.refresh(allComments());
+    markers.refresh();
+    refreshThread();
+  }
+
+  /** No longer the team here: other people's comments go. */
+  function dropRemote(): void {
+    remote = [];
+    shared = undefined;
+    refreshViews();
+  }
+
+  /** One comment came back from the collector (after a reply, say). */
+  function applyOne(server: GrabbyComment): void {
+    if (isOwn(server)) {
+      setComments(comments().map((c) => (c.id === server.id ? withThread(c, server) : c)));
+    } else {
+      remote = remote.map((c) => (c.id === server.id ? withThread(c, server) : c));
+      refreshViews();
+    }
+  }
+
+  /** The name this person's replies go out with. */
+  function myName(): string | null {
+    return myRole() === 'team' ? identifiedUser?.name ?? loadIdentity()?.name ?? null : authorNow().name;
+  }
+
+  function threadView(c: GrabbyComment): ThreadView {
+    const team = myRole() === 'team';
+    const mine = isOwn(c);
+    const identity = loadIdentity();
+    return {
+      comment: c,
+      heading: describeComment(c),
+      mine,
+      team,
+      // A comment still on its way has nothing on the collector to reply to yet.
+      canReply: threadsOn && (c.sync === undefined || c.sync === 'sent'),
+      // On their own comment a reviewer's reply carries the comment's name.
+      askName: (team || (identityMode === 'ask' && !mine)) && !identifiedUser && !identity?.name,
+      canApprove: shared !== undefined,
+      replyLabel: (r) => replyLabel(c, r),
+      // On another device the name may only be known from the comment itself.
+      me: myName() ?? (mine ? c.author.name : null),
+    };
+  }
+
+  /** Keeps an open thread in step with fresh data, or closes it when its comment is gone. */
+  function refreshThread(): void {
+    const id = threadPopover.openId();
+    if (!id) return;
+    const current = allComments().find((c) => c.id === id);
+    if (!current) {
+      threadPopover.hide();
+      endMarkerEdit();
+      return;
+    }
+    markSeen(current);
+    threadPopover.update(threadView(current));
+  }
+
+  /** Closes everything else and outlines what the comment is about. */
+  function focusComment(comment: GrabbyComment, element: Element | null, hint?: string) {
+    closeAllPopovers();
+    doDeactivate(true);
+    editingFromMarker = comment.id;
+    // An element that is gone leaves nothing to outline.
+    const group = element && groupSpecFor(comment, element);
+    if (group) groupOutline.show(group.spec, group.label);
+    else if (element) overlay.show(element, comment.target.component, null, [], hint);
+    return group;
+  }
+
+  function openThread(comment: GrabbyComment, element: Element | null, marker: Element | null): void {
+    openWhenReady = null;
+    focusComment(comment, element, '');
+    markSeen(comment);
+    threadPopover.show(threadView(comment), marker ?? element);
+  }
+
+  /** Without threads (dev mode, older collectors): the comment's text in the comment box. */
+  function openEdit(comment: GrabbyComment, element: Element | null, marker: Element | null): void {
+    const spec = focusComment(comment, element)?.spec;
+    commentPopover.show({
+      anchor: element ?? marker,
+      anchorBox: spec ? ('area' in spec ? areaToBox(spec.element, spec.area) : unionBox(spec.elements)) : null,
+      initialValue: comment.comment,
+      mode: 'edit',
+      entryId: comment.id,
+      writer: comment.author.name,
+      heading: comment.members?.length || comment.area ? describeComment(comment) : undefined,
+    });
+  }
+
+  function currentRoute(): string {
+    return sanitizeRoute(location, store.state.options.captureQueryParams);
+  }
+
+  /** Opens a comment's thread, on its own page if that isn't this one. */
+  function requestOpen(id: string): void {
+    openWhenReady = id;
+    openTries = 0;
+    openMoved = false;
+    openLooks = HERE_LOOKS;
+    scheduleOpen(0);
+  }
+
+  /** Goes to the page a comment was left on. */
+  function goToPage(comment: GrabbyComment): void {
+    openMoved = true;
+    openTries = 0;
+    openLooks = ARRIVE_LOOKS;
+    try {
+      const to = new URL(comment.page.route, location.href);
+      // The route comes from the collector: never follow it off this site (or into javascript:).
+      if (to.origin !== location.origin) return;
+      // A hash-only change keeps this page and its timer; anything else reloads, and the queue carries on.
+      if (!to.hash || to.pathname + to.search !== location.pathname + location.search) queueOpen(comment.id);
+      location.assign(to.href);
+    } catch { /* not a usable route */ }
+  }
+
+  /**
+   * Opens the comment a link (or the list) asked for. Its marker may not be
+   * there yet (the page is still rendering, or the threads haven't loaded),
+   * so this looks again for a moment. When the element is gone from its page,
+   * the thread opens without it: a reply on it must still be readable.
+   */
+  function scheduleOpen(delay: number): void {
+    if (!openWhenReady || openTimer || disposed) return;
+    openTimer = setTimeout(() => {
+      openTimer = null;
+      const id = openWhenReady;
+      if (!id) return;
+      const comment = allComments().find((c) => c.id === id);
+      if (comment && comment.page.route !== currentRoute()) {
+        if (!openMoved) goToPage(comment);
+      } else if (comment) {
+        if (collapsed) expandToolbar();
+        if (!store.state.toolbar.visible) api.showToolbar();
+        const found = markers.find(id);
+        if (found?.element && !found.button.hidden) {
+          openWhenReady = null;
+          found.element.scrollIntoView({ block: 'center' });
+          // Let the marker settle on the scrolled page before anchoring to it.
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (disposed) return;
+            const again = markers.find(id);
+            openThread(comment, again?.element ?? found.element, again?.button ?? found.button);
+          }));
+          return;
+        }
+        if (openLooks-- <= 0) {
+          openThread(comment, null, null);
+          return;
+        }
+      }
+      if (++openTries < 25) scheduleOpen(300);
+      else openWhenReady = null;
+    }, delay);
   }
 
   /** Something the reviewer would lose, or that hasn't reached the team yet. */
   function hasUnsentWork(): boolean {
-    return commentPopover.hasDraft() || (!!outbox && comments().some((c) => c.sync === 'pending'));
+    return commentPopover.hasDraft() || threadPopover.hasDraft() || (!!outbox && comments().some((c) => c.sync === 'pending'));
   }
 
   function exportText(list: GrabbyComment[], lvl: DetailLevel): string {
@@ -320,7 +685,6 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   function setSync(id: string, state: SyncState): void {
     const current = comments().find((c) => c.id === id);
     if (!current || current.sync === state) return;
-    // Toast first: finishing a review from setComments shows its own, which should win.
     if (live && state === 'sent') showToast('Feedback sent. Thank you!');
     if (live && state === 'failed') showToast('Your feedback couldn\'t be sent. Please try again later.');
     setComments(comments().map((c) => (c.id === id ? { ...c, sync: state } : c)));
@@ -417,7 +781,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   /**
    * `withdraw`: the reviewer is discarding these, so take them back off the
    * collector too (after the Undo window). Off for clears that only tidy this
-   * browser, like Finish review's Done, where the team should keep them.
+   * browser, like Copy & clear.
    */
   function removeComments(ids: string[], message: string | null, withdraw = false): void {
     if (ids.length === 0) return;
@@ -507,6 +871,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
    */
   function hideCommentPopover(): void {
     commentPopover.hide();
+    threadPopover.hide();
     endMarkerEdit();
     if (picker.isHolding()) {
       clearSelection();
@@ -524,7 +889,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
   function endMarkerEdit(): void {
     if (!editingFromMarker) return;
-    editingFromMarker = false;
+    editingFromMarker = null;
     overlay.hide();
     groupOutline.hide();
   }
@@ -560,8 +925,8 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       anchorBox: clip,
       mode: 'new',
       askIdentity: shouldAskIdentity(),
+      writer: authorNow().name,
       heading,
-      placeholder: 'What should change here?',
     });
   }
 
@@ -569,27 +934,6 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     commentsPanel.hide();
     hideCommentPopover();
     copySheet.close();
-    finishSheet.close();
-  }
-
-  function openFinishSheet(): void {
-    if (finishSheet.isVisible()) {
-      finishSheet.close();
-      return;
-    }
-    closeAllPopovers();
-    doDeactivate(true);
-    finishSheet.open(reviewCounts());
-  }
-
-  function exitFeedbackMode(): void {
-    closeAllPopovers();
-    coachMark.dismiss();
-    doDeactivate(true);
-    store.state.toolbar = { ...store.state.toolbar, visible: false };
-    toolbar.hide();
-    // Leaving feedback mode on a live site: the next page load is a normal visit.
-    if (live) endFeedbackSession();
   }
 
   // --- Picker ---
@@ -616,7 +960,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       showSelectFeedback(element);
       // Keep the highlight on this element while the comment is written.
       picker.hold(element);
-      commentPopover.show({ anchor: element, mode: 'new', askIdentity: shouldAskIdentity() });
+      commentPopover.show({ anchor: element, mode: 'new', askIdentity: shouldAskIdentity(), writer: authorNow().name });
     },
     onSelectGroup(elements, point) {
       selectedMembers = elements;
@@ -633,8 +977,12 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
   // --- Numbered markers on commented elements (current page only) ---
   const markers = createMarkers({
-    getComments: comments,
-    currentRoute: () => sanitizeRoute(location, store.state.options.captureQueryParams),
+    getComments: allComments,
+    currentRoute,
+    hint: () => (threadsOn ? 'Click to open' : 'Click to edit'),
+    isUnread,
+    isMine: isOwn,
+    isOpen: (c) => editingFromMarker === c.id,
     findElement(comment) {
       const known = commentedElements.get(comment.id);
       if (known?.isConnected) return known;
@@ -642,7 +990,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     },
     onHover(comment, element) {
       // Never disturb the highlight of a comment being written or edited.
-      if (picker.isHolding() || editingFromMarker || commentPopover.isVisible()) return;
+      if (picker.isHolding() || editingFromMarker || commentPopover.isVisible() || threadPopover.isVisible()) return;
       const group = comment ? groupSpecFor(comment, element) : null;
       if (group) groupOutline.show(group.spec, group.label);
       else if (comment && element) overlay.show(element, comment.target.component, null, []);
@@ -654,21 +1002,8 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     onOpen(comment, element, marker) {
       // Mid-way through a new comment: finish that one first.
       if (picker.isHolding()) return;
-      closeAllPopovers();
-      doDeactivate(true);
-      editingFromMarker = true;
-      const group = groupSpecFor(comment, element);
-      if (group) groupOutline.show(group.spec, group.label);
-      else if (element) overlay.show(element, comment.target.component, null, []);
-      const spec = group?.spec;
-      commentPopover.show({
-        anchor: element ?? marker,
-        anchorBox: spec ? ('area' in spec ? areaToBox(spec.element, spec.area) : unionBox(spec.elements)) : null,
-        initialValue: comment.comment,
-        mode: 'edit',
-        entryId: comment.id,
-        heading: comment.members?.length || comment.area ? describeComment(comment) : undefined,
-      });
+      if (threadsOn) openThread(comment, element, marker);
+      else openEdit(comment, element, marker);
     },
   });
 
@@ -680,6 +1015,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   function doActivate(): void {
     if (!store.state.options.enabled) return;
     if (store.state.active) return;
+    openWhenReady = null; // a thread still on its way must not interrupt a new comment
 
     if (store.state.toolbar.visible === false && store.state.options.showToolbar) {
       store.state.toolbar = { ...store.state.toolbar, visible: true };
@@ -735,7 +1071,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       if (commentsPanel.isVisible()) {
         commentsPanel.hide();
       } else {
-        commentsPanel.show([...comments()]);
+        commentsPanel.show(allComments());
       }
     },
 
@@ -755,10 +1091,18 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     onDismiss: collapseToolbar,
     onExpand: expandToolbar,
 
-    onFinish: openFinishSheet,
+    onRetry: retryFailed,
   }, live
-    ? { label: 'Comment', dismissLabel: 'Hide toolbar', expandLabel: 'Leave feedback', hideEnable: true, review: !!merged.server }
+    ? { label: 'Comment', dismissLabel: 'Hide toolbar', expandLabel: 'Leave feedback', hideEnable: true, review: !!merged.server, unread: () => allComments().filter(isUnread).length }
     : { dismissLabel: 'Hide toolbar', expandLabel: 'Open Grabby toolbar' });
+
+  /** Queues the comments that couldn't be sent again, and sends everything waiting now. */
+  function retryFailed(): void {
+    const ids = comments().filter((c) => c.sync === 'failed').map((c) => c.id);
+    setComments(comments().map((c) => (c.sync === 'failed' ? { ...c, sync: 'pending' as const } : c)));
+    for (const id of ids) outbox?.send(id);
+    outbox?.flush();
+  }
 
   function collapseToolbar(): void {
     closeAllPopovers();
@@ -792,6 +1136,11 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
     onEdit(comment, rowEl) {
       overlay.hide();
+      if (threadsOn) {
+        commentsPanel.hide();
+        requestOpen(comment.id);
+        return;
+      }
       const el = safeQuery(comment.target.selector);
       commentsPanel.hide();
       commentPopover.show({
@@ -799,6 +1148,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
         initialValue: comment.comment,
         mode: 'edit',
         entryId: comment.id,
+        writer: comment.author.name,
       });
     },
 
@@ -821,10 +1171,78 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
     onChangeIdentity() {
       clearIdentity();
-      commentsPanel.refresh(comments());
+      commentsPanel.refresh(allComments());
       showToast('We\'ll ask for your name on your next comment');
     },
-  }, { variant: live ? 'live' : 'local', showSync: !!merged.server, identityLabel });
+
+    onLeaveTeam() {
+      setTeamToken(null);
+      dropRemote();
+      loadThreads();
+    },
+  }, {
+    variant: live ? 'live' : 'local',
+    showSync: !!merged.server,
+    identityLabel,
+    threads: () => threadsOn,
+    team: () => threadsOn && myRole() === 'team',
+    everyone: seesEveryone,
+    isUnread,
+    replyLabel,
+    isMine: isOwn,
+    ...(live ? { currentRoute } : {}),
+  });
+
+  /** Saves a comment's new text, here and on the collector. */
+  function saveEdit(id: string, text: string): void {
+    setComments(comments().map((c) =>
+      c.id === id ? { ...c, comment: text, updatedAt: Date.now(), ...(outbox ? { sync: 'pending' as const } : {}) } : c,
+    ));
+    // The server treats a re-send from the same session as an edit.
+    outbox?.send(id);
+    showToast('Comment updated');
+  }
+
+  // --- Thread under a comment (live) ---
+  const threadPopover = createThreadPopover({
+    async onReply(comment, text, name) {
+      if (!threads) return false;
+      if (name) saveIdentity({ name, anonymous: false });
+      const updated = await threads.reply(comment.id, { id: randomId(), text, name: myName() });
+      if (!updated) {
+        showToast('Your reply couldn\'t be sent. Please try again.');
+        return false;
+      }
+      applyOne(updated);
+      showToast('Reply sent');
+      return true;
+    },
+    async onStatus(comment, status) {
+      if (!threads || !(await threads.setStatus(comment.id, status))) {
+        showToast('That didn\'t save. Please try again.');
+        return false;
+      }
+      applyOne({ ...comment, status });
+      showToast(status === 'resolved' ? 'Marked as done' : 'Reopened');
+      return true;
+    },
+    async onApprove(comment, approved) {
+      const updated = await threads?.setApproved(comment.id, approved, myName());
+      if (!updated) {
+        showToast('That didn\'t save. Please try again.');
+        return false;
+      }
+      applyOne(updated);
+      showToast(approved ? 'Marked as done' : 'No longer marked as done');
+      return true;
+    },
+    onEdit: (comment, text) => saveEdit(comment.id, text),
+    onDelete(comment) {
+      endMarkerEdit();
+      removeComments([comment.id], 'Comment deleted', true);
+    },
+    onClose: endMarkerEdit,
+  });
 
   // --- Copy sheet ---
   const copySheet = createCopySheet({
@@ -847,33 +1265,6 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     },
   });
 
-  // --- Finish review (live) ---
-  const finishSheet = createFinishSheet({
-    onDone() {
-      // The team has these now. Clear them so the reviewer starts a fresh
-      // round, but keep anything still on its way (or its screenshot).
-      const done = comments().filter((c) => c.sync === 'sent' && !outbox?.isQueued(c.id)).map((c) => c.id);
-      if (!comments().length) {
-        exitFeedbackMode();
-        return;
-      }
-      removeComments(done, null);
-      const left = comments().length;
-      showToast(left
-        ? `Thanks for your review! ${left} comment${left === 1 ? ' is' : 's are'} still sending.`
-        : 'Thanks for your review! Your feedback was sent.');
-    },
-    onRetry() {
-      const failed = comments().filter((c) => c.sync === 'failed');
-      if (failed.length) {
-        const ids = new Set(failed.map((c) => c.id));
-        setComments(comments().map((c) => (ids.has(c.id) ? { ...c, sync: 'pending' as const } : c)));
-        for (const id of ids) outbox?.send(id);
-      }
-      outbox?.flush();
-    },
-  });
-
   // --- Comment popover ---
   const commentPopover = createCommentPopover({
     onSubmit(value, ctx, identity) {
@@ -888,15 +1279,9 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
         return;
       }
       if (!ctx.entryId) return;
-      const updated = comments().map((c) =>
-        c.id === ctx.entryId ? { ...c, comment: value, updatedAt: Date.now(), ...(outbox ? { sync: 'pending' as const } : {}) } : c,
-      );
-      setComments(updated);
-      // The server treats a re-send from the same session as an edit.
-      outbox?.send(ctx.entryId);
-      showToast('Comment updated');
+      saveEdit(ctx.entryId, value);
       if (editingFromMarker) endMarkerEdit();
-      else commentsPanel.show([...updated]);
+      else commentsPanel.show(allComments());
     },
     onCancel(ctx) {
       if (ctx.mode === 'new') {
@@ -905,7 +1290,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
         return;
       }
       if (editingFromMarker) endMarkerEdit();
-      else commentsPanel.show([...comments()]);
+      else commentsPanel.show(allComments());
     },
     onDelete(ctx) {
       endMarkerEdit();
@@ -918,7 +1303,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     const target = eventTarget(e);
     if (!target) return;
     if (isAnyToolbarElement(target)) return;
-    if (commentsPanel.isVisible() || commentPopover.isVisible() || copySheet.isVisible() || finishSheet.isVisible()) {
+    if (commentsPanel.isVisible() || commentPopover.isVisible() || threadPopover.isVisible() || copySheet.isVisible()) {
       closeAllPopovers();
     }
   }
@@ -933,6 +1318,8 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   }
   function handleVisibilityChange(): void {
     if (document.visibilityState === 'hidden') flushPendingWrite();
+    // Back on this tab: a reply may have arrived meanwhile.
+    else if (store.state.toolbar.visible) loadThreads();
   }
   window.addEventListener('pagehide', handlePageHide);
   document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -969,7 +1356,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   function handleEscapeKey(e: KeyboardEvent): void {
     if (e.key !== 'Escape') return;
     if (isEditableElement(eventTarget(e))) return;
-    if (commentPopover.isVisible() || copySheet.isVisible() || finishSheet.isVisible()) return;
+    if (commentPopover.isVisible() || threadPopover.isVisible() || copySheet.isVisible()) return;
     if (commentsPanel.isVisible()) {
       commentsPanel.hide();
       e.preventDefault();
@@ -1073,7 +1460,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
     identify(user) {
       identifiedUser = user && user.name ? { id: user.id, name: user.name.slice(0, 80) } : null;
-      commentsPanel.refresh(comments());
+      commentsPanel.refresh(allComments());
     },
 
     show() {
@@ -1087,6 +1474,10 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     },
 
     dispose(): void {
+      disposed = true;
+      if (pollTimer) clearInterval(pollTimer);
+      if (openTimer) clearTimeout(openTimer);
+      threadPopover.dispose();
       flushPendingWrite();
       doDeactivate(true);
       document.removeEventListener('click', handleDocumentClick);
@@ -1110,7 +1501,6 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       commentsPanel.dispose();
       commentPopover.dispose();
       copySheet.dispose();
-      finishSheet.dispose();
       coachMark.dispose();
       outbox?.dispose();
       themeManager.dispose();
@@ -1132,7 +1522,8 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   if (collapsed) toolbar.collapse();
   if (live && merged.showToolbar) {
     api.showToolbar();
-    if (!collapsed) coachMark.maybeShow();
+    // Someone following a link, or back for another round, has been here before.
+    if (!collapsed && !deepLink.commentId && !deepLink.team && !comments().length) coachMark.maybeShow();
   }
 
   store.subscribe((state, key) => {
@@ -1175,6 +1566,14 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
   // The toolbar may already be showing (a live session); show its markers.
   updateMarkers();
+
+  if (threads) {
+    loadThreads();
+    pollTimer = setInterval(() => {
+      if (store.state.toolbar.visible && !collapsed && document.visibilityState !== 'hidden') loadThreads();
+    }, THREADS_POLL_MS);
+    if (deepLink.team) showToast('Team view is on');
+  }
 
   return api;
 }

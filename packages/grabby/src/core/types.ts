@@ -45,6 +45,24 @@ export interface CommentAuthor {
   sessionId: string;
   /** The host app's own user id, when it called `identify()`. */
   userId?: string;
+  /**
+   * Where the reviewer wants to hear about replies, if they gave one. Only
+   * the collector uses it; it is never exported.
+   */
+  email?: string;
+}
+
+/** One reply in a comment's thread, from the team or from the reviewer who wrote the comment. */
+export interface GrabbyReply {
+  id: string;
+  createdAt: number;
+  text: string;
+  author: {
+    name: string | null;
+    role: 'team' | 'reviewer';
+    /** Public ref of the reviewer's browser (not its key), so their own replies can read "You". */
+    ref?: string;
+  };
 }
 
 export interface PageInfo {
@@ -78,9 +96,21 @@ export interface GrabbyComment {
   sync?: 'pending' | 'sent' | 'failed';
   /**
    * Where on the element the reviewer clicked, as fractions of its width and
-   * height; the numbered marker sits there. Browser-only, never exported.
+   * height; the numbered marker sits there. Kept by the collector so the
+   * marker comes back in the same spot; never exported.
    */
-  pin?: { x: number; y: number };  /**
+  pin?: { x: number; y: number };
+  /** The thread under this comment, oldest first. Written by the collector. */
+  replies?: GrabbyReply[];
+  /** The reviewer marked it done ("client approved"). It stays open until the team closes it. Written by the collector. */
+  approved?: {
+    at: number;
+    /** Null when someone other than the comment's author approved without giving a name. */
+    by: string | null;
+    /** Public ref of the approver's browser, as on replies. */
+    ref?: string;
+  };
+  /**
    * A comment on several elements at once (drag across them, or ⌘/Ctrl-click
    * each). `target` is then the smallest element containing them all.
    */

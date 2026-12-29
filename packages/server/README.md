@@ -1,6 +1,6 @@
 # @githumbi/grabby-server
 
-The collector for [Grabby](../../README.md): it receives UI comments from your site, stores them with their screenshots, and hands them to you through a web inbox, `pull`, MCP and Slack alerts.
+The collector for [Grabby](../../README.md): it receives UI comments from your site, stores them with their screenshots and replies, and hands them to you through a web inbox, `pull`, MCP and Slack alerts.
 
 - Runs as a **Cloudflare Worker** (with D1) or as **one small Node process** (comments in a JSON file, screenshots next to it). Same API and inbox either way.
 - Local by default. Public only with keys and an origin allowlist.
@@ -89,6 +89,22 @@ On Cloudflare, screenshots are capped at 1.9 MB (D1's row limit). Grabby's WebP 
 
 - **Alerts:** `npx @githumbi/grabby alerts --slack <incoming webhook>` or `--webhook <https url>`, or set `GRABBY_SLACK_WEBHOOK` / `GRABBY_WEBHOOK_URL` on the server. One message per burst of comments, sent about 20 seconds after the first.
 
+### Replies
+
+Every comment has a thread. The team replies from the inbox, over MCP, or on the site with the link from `npx @githumbi/grabby team-link`. Reviewers see replies when they return in the same browser.
+
+By default a reviewer sees only their own comments. Set `GRABBY_SHARED_THREADS=1` to let every reviewer see and reply to all of a site's comments; anyone with the feedback link can then read them. On Cloudflare, use `npx @githumbi/grabby share --shared-comments`.
+
+### MCP tools
+
+| Tool | |
+|---|---|
+| `grabby_list_comments` | comments with their replies, filtered by status, author or page |
+| `grabby_get_comment` | one comment in full, with its screenshot |
+| `grabby_reply` | reply in a comment's thread as the team |
+| `grabby_resolve`, `grabby_reopen` | mark comments as done, or open them again |
+| `grabby_stats` | counts by status, author and page |
+
 ## Configuration
 
 Settings come from the config file, overridden by environment variables:
@@ -99,9 +115,11 @@ Settings come from the config file, overridden by environment variables:
 | `GRABBY_PUBLIC_KEY` | project key sites use to send comments |
 | `GRABBY_ADMIN_TOKEN` | secret for reading, resolving, deleting |
 | `GRABBY_ALLOWED_ORIGINS` | comma-separated sites allowed to send comments |
+| `GRABBY_SHARED_THREADS` | `1` to let reviewers see and reply to each other's comments (default off) |
 | `GRABBY_HOST`, `GRABBY_PORT` | default `127.0.0.1` (`0.0.0.0` when public), `3456` |
 | `GRABBY_DATA_DIR` | default `~/.grabby` (`/data` in Docker) |
 | `GRABBY_SERVER` | default collector for `pull` and `mcp` |
+| `GRABBY_TEAM_NAME` | name shown on replies sent with `grabby_reply` (set it for `mcp`) |
 | `GRABBY_PUBLIC_URL` | this collector's own https address, for inbox links in alerts (Node) |
 | `GRABBY_SLACK_WEBHOOK`, `GRABBY_WEBHOOK_URL` | alert targets; they override ones set with `grabby alerts` |
 
@@ -113,10 +131,13 @@ Versioned, so a dashboard can be built on it.
 |---|---|---|
 | `POST /v1/comments` | project key + allowed origin | add or update (same browser session) a comment |
 | `PUT /v1/comments/:id/screenshot` | project key + the comment's session | WebP, PNG or JPEG, 2 MB max |
+| `GET /v1/threads` | team token, or reviewer | comments with their replies, all statuses, newest 500; a reviewer gets their own, or all of the project's when comments are shared |
+| `POST /v1/comments/:id/replies` `{ "reply": { "id", "text", "name"? } }` | team token, or reviewer | add a reply; a reviewer's reply reopens a resolved comment |
+| `POST /v1/comments/:id/approval` `{ "approved": true\|false, "name"? }` | reviewer | mark as done for the reviewer ("Client approved"), or undo; the status doesn't change |
 | `GET /v1/comments?status=open\|resolved\|all&author=&route=&since=` | admin token | list |
 | `GET /v1/comments/:id` | admin token | one comment |
 | `PATCH /v1/comments/:id` `{ "status": "resolved" }` | admin token | resolve or reopen |
-| `DELETE /v1/comments/:id` | admin token | delete |
+| `DELETE /v1/comments/:id` | admin token, or project key + the comment's session | delete |
 | `POST /v1/comments/bulk` `{ "ids": [], "action": "resolve"\|"reopen"\|"delete" }` | admin token | bulk |
 | `GET /v1/screenshots/:id` | admin token | the image |
 | `GET /v1/export?level=standard&status=open` | admin token | the Copy all markdown |
@@ -127,13 +148,13 @@ Versioned, so a dashboard can be built on it.
 | `GET /inbox` | none (the page asks for its link) | the inbox |
 | `GET /health` | none | liveness |
 
-The project key goes in `X-Grabby-Key`, the admin or inbox token in `Authorization: Bearer`. The inbox token (`ik_…`) can do everything the admin token can except the `/v1/admin` routes. Limits: 60 comment writes per minute per IP (30 per browser session), 20 screenshots per minute per IP, 64 KB per comment.
+The project key goes in `X-Grabby-Key`, the admin or inbox token in `Authorization: Bearer`. "Team token" means either of those. "Reviewer" means the project key, an allowed origin and the browser's session id in `X-Grabby-Session` (up to 5, comma-separated). The inbox token (`ik_…`) can do everything the admin token can except the `/v1/admin` routes. Limits: 60 comment writes per minute per IP (30 per browser session), 20 screenshots per minute per IP, 64 KB per comment, 5,000 characters per reply, 100 replies per comment. Replies and approvals count as comment writes.
 
 ## Security
 
 - Every field is validated and capped; unknown fields are dropped and records are rebuilt, never stored as received.
 - Screenshots are identified by their bytes, served with `nosniff` and a `default-src 'none'` CSP.
-- Only the browser session that created a comment can update it or attach its screenshot.
+- Only the browser session that created a comment can update or delete it, or attach its screenshot. This stays true when comments are shared: reviewers never receive another browser's session id.
 - Admin tokens are compared in constant time; only a hash of the inbox token is stored. Keep the admin token out of your site and your repository (`share` keeps it in the gitignored `.grabby/config.json`).
 - The inbox page runs under `script-src 'self'` with no inline code, builds its DOM without `innerHTML`, and fetches screenshots with the token rather than putting it in image URLs.
 - Alerts go only to `https://hooks.slack.com` (Slack format, with reviewer text escaped so it can't trigger @-mentions) or to an `https://` webhook.

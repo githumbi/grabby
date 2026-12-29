@@ -47,6 +47,8 @@ deploy cloudflare
   --name <text>               Worker and database name (default grabby-<folder>)
   --key <pk_…>                Keep this project key
   --rotate-admin              Replace the admin token
+  --shared-comments           Reviewers see everyone's comments, not just their own
+                              (kept on re-deploy; --no-shared-comments turns it off)
   --dir <dir>                 Where to keep the wrangler config (default .grabby/cloudflare)
   --json                      Print the result as one JSON line
   --out <file>                Write the JSON result to a file instead (owner-only)
@@ -130,6 +132,8 @@ async function main(): Promise<void> {
       ids: { type: 'boolean' },
       key: { type: 'string' },
       'rotate-admin': { type: 'boolean' },
+      'shared-comments': { type: 'boolean' },
+      'no-shared-comments': { type: 'boolean' },
       dir: { type: 'string' },
       json: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -219,6 +223,7 @@ It sets up the collector in your own free Cloudflare account.`);
 
     case 'deploy': {
       if (positionals[1] !== 'cloudflare') fail('usage: grabby-server deploy cloudflare --origin https://your-site.com');
+      if (values['shared-comments'] && values['no-shared-comments']) fail('use either --shared-comments or --no-shared-comments, not both');
       const workDir = path.resolve(values.dir ?? path.join('.grabby', 'cloudflare'));
       const previous = readDeployConfig(workDir);
       const result = await deployCloudflare({
@@ -228,6 +233,7 @@ It sets up the collector in your own free Cloudflare account.`);
         projectKey: values.key ?? previous?.projectKey,
         adminToken: process.env.GRABBY_ADMIN_TOKEN,
         rotateAdmin: values['rotate-admin'],
+        sharedThreads: values['no-shared-comments'] ? false : values['shared-comments'] ?? previous?.sharedThreads,
       }, npxWrangler());
       if (values.out) {
         // For `grabby share`: stdout stays on the terminal so Wrangler can ask questions.

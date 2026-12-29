@@ -1,4 +1,5 @@
-import { applyFilter, computeStats, type ListFilter, type StoredComment } from '../core/types';
+import type { GrabbyReply } from '@githumbi/grabby/export';
+import { applyFilter, computeStats, type Approval, type ListFilter, type StoredComment } from '../core/types';
 import { mayUpdate, type ScreenshotMeta, type Storage } from '../core/storage';
 import type { D1Database, D1PreparedStatement } from './d1';
 
@@ -69,6 +70,7 @@ export class D1Storage implements Storage {
     if (status !== 'all') { where.push('status = ?'); values.push(status); }
     if (filter.projectId) { where.push('project_id = ?'); values.push(filter.projectId); }
     if (filter.route) { where.push('route = ?'); values.push(filter.route); }
+    if (filter.sessionIds) { where.push('session_id IN (SELECT value FROM json_each(?))'); values.push(JSON.stringify(filter.sessionIds)); }
     if (filter.since) { where.push('received_at >= ?'); values.push(filter.since); }
     // Author matching needs the parsed row, so it widens the window.
     const limit = filter.author ? MAX_COMMENTS : Math.min(filter.limit ?? MAX_COMMENTS, MAX_COMMENTS);
@@ -82,16 +84,21 @@ export class D1Storage implements Storage {
     return row ? JSON.parse(row.data) as StoredComment : undefined;
   }
 
-  private async update(existing: StoredComment, comment: StoredComment): Promise<void> {
-    const next = { ...existing, comment: comment.comment, updatedAt: comment.updatedAt, author: comment.author };
-    await (await this.q('UPDATE comments SET data = ? WHERE id = ?', JSON.stringify(next), comment.id)).run();
+  // Edits change only their own fields inside the row (never write back a copy
+  // read earlier), so a reply or status change landing meanwhile isn't lost.
+  private async update(comment: StoredComment): Promise<void> {
+    const pin = comment.pin ? [JSON.stringify(comment.pin)] : [];
+    await (await this.q(
+      `UPDATE comments SET data = json_set(data, '$.comment', ?, '$.updatedAt', ?, '$.author', json(?)${pin.length ? ", '$.pin', json(?)" : ''}) WHERE id = ?`,
+      comment.comment, comment.updatedAt, JSON.stringify(comment.author), ...pin, comment.id,
+    )).run();
   }
 
   async upsert(comment: StoredComment) {
     const existing = await this.get(comment.id);
     if (existing) {
       if (!mayUpdate(existing, comment)) return 'forbidden' as const;
-      await this.update(existing, comment);
+      await this.update(comment);
       return 'updated' as const;
     }
     const inserted = await (await this.q(
@@ -104,7 +111,7 @@ export class D1Storage implements Storage {
       // A retry of the same comment raced us; treat it as that retry.
       const now = await this.get(comment.id);
       if (!now || !mayUpdate(now, comment)) return 'forbidden' as const;
-      await this.update(now, comment);
+      await this.update(comment);
       return 'updated' as const;
     }
     if (++this.inserts % 50 === 0) await this.trim();
@@ -122,6 +129,19 @@ export class D1Storage implements Storage {
     await this.remove(results.map((r) => r.id));
   }
 
+  /** One statement, so two replies at the same moment are both kept. */
+  async addReply(id: string, reply: GrabbyReply, opts: { reopen?: boolean } = {}) {
+    await (await this.q(
+      `UPDATE comments SET ${opts.reopen ? "status = 'open', " : ''}data = json_set(data,
+         '$.replies', json_insert(COALESCE(json_extract(data, '$.replies'), '[]'), '$[#]', json(?)),
+         '$.updatedAt', ?${opts.reopen ? ", '$.status', 'open'" : ''})
+       WHERE id = ? AND NOT EXISTS (
+         SELECT 1 FROM json_each(comments.data, '$.replies') AS r WHERE json_extract(r.value, '$.id') = ?)`,
+      JSON.stringify(reply), Date.now(), id, reply.id,
+    )).run();
+    return (await this.get(id)) ?? null;
+  }
+
   async setStatus(ids: string[], status: 'open' | 'resolved') {
     let n = 0;
     const now = Date.now();
@@ -134,6 +154,15 @@ export class D1Storage implements Storage {
       n += changes(r);
     }
     return n;
+  }
+
+  async setApproved(id: string, approved: Approval | null) {
+    const now = Date.now();
+    await (approved
+      ? await this.q("UPDATE comments SET data = json_set(data, '$.approved', json(?), '$.updatedAt', ?) WHERE id = ?", JSON.stringify(approved), now, id)
+      : await this.q("UPDATE comments SET data = json_set(json_remove(data, '$.approved'), '$.updatedAt', ?) WHERE id = ?", now, id)
+    ).run();
+    return (await this.get(id)) ?? null;
   }
 
   async remove(ids: string[]) {
@@ -161,7 +190,7 @@ export class D1Storage implements Storage {
     await this.init();
     await this.db.batch([
       this.db.prepare('INSERT INTO screenshots (id, data) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data').bind(id, data),
-      this.db.prepare('UPDATE comments SET data = ? WHERE id = ?').bind(JSON.stringify(comment), id),
+      this.db.prepare("UPDATE comments SET data = json_set(data, '$.screenshot', json(?)) WHERE id = ?").bind(JSON.stringify(comment.screenshot), id),
     ]);
     return comment;
   }

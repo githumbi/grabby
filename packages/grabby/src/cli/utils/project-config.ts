@@ -13,6 +13,8 @@ export interface ProjectConfig {
   adminToken?: string;
   inbox?: string;
   origins: string[];
+  /** Reviewers see every comment on the site, not just their own. */
+  sharedComments?: boolean;
   deploy: { kind: 'cloudflare'; worker: string; database: string } | { kind: 'server' };
 }
 

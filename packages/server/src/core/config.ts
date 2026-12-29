@@ -14,6 +14,8 @@ export interface CollectorConfig {
   /** Secret for reading, resolving and deleting comments (CLI, MCP, inbox setup). */
   adminToken: string;
   projects: ProjectConfig[];
+  /** Reviewers see and can answer every comment of their project, not just their own. */
+  sharedThreads?: boolean;
 }
 
 export type Env = Record<string, string | undefined>;
@@ -43,8 +45,8 @@ export function envFlag(value: string | undefined): boolean | undefined {
 }
 
 /**
- * Layers GRABBY_PUBLIC, GRABBY_ADMIN_TOKEN, GRABBY_PUBLIC_KEY and
- * GRABBY_ALLOWED_ORIGINS over a base config (from a file, or empty).
+ * Layers GRABBY_PUBLIC, GRABBY_ADMIN_TOKEN, GRABBY_PUBLIC_KEY,
+ * GRABBY_ALLOWED_ORIGINS and GRABBY_SHARED_THREADS over a base config (from a file, or empty).
  */
 export function configFromEnv(env: Env, base: Partial<CollectorConfig> = {}): CollectorConfig {
   const projects: ProjectConfig[] = (base.projects ?? []).map((p) => ({
@@ -65,6 +67,7 @@ export function configFromEnv(env: Env, base: Partial<CollectorConfig> = {}): Co
     public: envFlag(env.GRABBY_PUBLIC) ?? base.public ?? false,
     adminToken: env.GRABBY_ADMIN_TOKEN || base.adminToken || '',
     projects,
+    sharedThreads: envFlag(env.GRABBY_SHARED_THREADS) ?? base.sharedThreads ?? false,
   };
 }
 

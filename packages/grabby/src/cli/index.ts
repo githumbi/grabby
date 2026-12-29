@@ -3,6 +3,7 @@ import { init } from './commands/init';
 import { addMcp } from './commands/add-mcp';
 import { share } from './commands/share';
 import { openInbox } from './commands/inbox';
+import { teamLink } from './commands/team-link';
 import { alerts } from './commands/alerts';
 import { runServer } from './utils/server-cli';
 
@@ -24,11 +25,16 @@ Usage
       --slack <webhook>        Post new feedback to Slack
       --rotate                 Replace the private inbox link
       --rotate-admin           Replace the admin token
+      --shared-comments        Reviewers see everyone's comments, not just their own
+                               (saved; --no-shared-comments turns it off)
       --no-localhost           Don't accept comments from your local dev server
       --no-mcp                 Don't add the MCP server to .mcp.json
       --yes, --dry-run
 
   npx @githumbi/grabby inbox   Open your private feedback inbox (--print to only show the link)
+  npx @githumbi/grabby team-link
+                               Print your private link for seeing and answering every
+                               comment on the site itself
   npx @githumbi/grabby pull    Print open comments for your AI agent, then mark them resolved
   npx @githumbi/grabby alerts  --slack <webhook> | --webhook <url> | --off | --test
   npx @githumbi/grabby add mcp Let your AI agent read comments over MCP (.mcp.json)
@@ -56,12 +62,15 @@ if (command === 'pull') {
       slack: { type: 'string' },
       rotate: { type: 'boolean' },
       'rotate-admin': { type: 'boolean' },
+      'shared-comments': { type: 'boolean' },
+      'no-shared-comments': { type: 'boolean' },
       'no-localhost': { type: 'boolean' },
       'no-mcp': { type: 'boolean' },
       yes: { type: 'boolean', short: 'y' },
       'dry-run': { type: 'boolean' },
     },
   });
+  if (values['shared-comments'] && values['no-shared-comments']) fail('use either --shared-comments or --no-shared-comments, not both');
   share({
     origins: values.origin,
     server: values.server,
@@ -69,6 +78,7 @@ if (command === 'pull') {
     slack: values.slack,
     rotate: values.rotate,
     rotateAdmin: values['rotate-admin'],
+    sharedComments: values['no-shared-comments'] ? false : values['shared-comments'],
     noLocalhost: values['no-localhost'],
     noMcp: values['no-mcp'],
     yes: values.yes,
@@ -76,6 +86,8 @@ if (command === 'pull') {
   }).catch(fail);
 } else if (command === 'inbox') {
   openInbox({ print: argv.includes('--print') }).catch(fail);
+} else if (command === 'team-link') {
+  try { teamLink(); } catch (err) { fail(err); }
 } else if (command === 'alerts') {
   const { values } = parseArgs({
     args: argv.slice(1),

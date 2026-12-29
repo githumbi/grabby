@@ -2,7 +2,7 @@ import type { GrabState } from '../store';
 import { addStyles, hasStyles, removeStyles, getUiRoot } from '../ui/root';
 import { Z_INDEX_TOOLBAR } from '../constants';
 import { ICON_GRAB, ICON_HISTORY, ICON_POWER, ICON_DISMISS } from './toolbar-icons';
-import { svgIcon, type IconSpec } from '../ui/dom';
+import { h, svgIcon, type IconSpec } from '../ui/dom';
 
 const TOOLBAR_ID = '__grabby-toolbar__';
 /** Collapsed: a round button this wide (the toolbar's own height), 20px from the right edge. */
@@ -16,7 +16,8 @@ export interface ToolbarCallbacks {
   onHistory: () => void;
   onEnableToggle: () => void;
   onDismiss: () => void;
-  onFinish?: () => void;
+  /** Send the comments that failed again. */
+  onRetry?: () => void;
   /** The collapsed button was clicked: open the toolbar again. */
   onExpand?: () => void;
 }
@@ -42,22 +43,10 @@ export interface ToolbarOptions {
   expandLabel?: string;
   /** Leave out the enable/disable switch (reviewers on a live site don't need it). */
   hideEnable?: boolean;
-  /** Show delivery status and a "Finish review" button (live mode). */
+  /** Offer to send comments again when they failed (live mode). */
   review?: boolean;
-}
-
-/** One line for the toolbar: how the reviewer's comments are getting on. */
-export function syncSummary(comments: GrabState['toolbar']['comments']): { text: string; tone: 'ok' | 'busy' | 'error' } | null {
-  if (comments.length === 0) return null;
-  let pending = 0;
-  let failed = 0;
-  for (const c of comments) {
-    if (c.sync === 'pending') pending++;
-    else if (c.sync === 'failed') failed++;
-  }
-  if (failed) return { text: `${failed} not sent`, tone: 'error' };
-  if (pending) return { text: 'Sending…', tone: 'busy' };
-  return { text: `${comments.length} sent`, tone: 'ok' };
+  /** Threads with a reply this person hasn't opened; shown in red instead of the count. */
+  unread?: () => number;
 }
 
 export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: ToolbarOptions = {}): ToolbarRenderer {
@@ -159,6 +148,7 @@ export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: Tool
         text-align: center;
         pointer-events: none;
       }
+      #${TOOLBAR_ID} .grabby-badge-unread { background: #dc2626; }
       #${TOOLBAR_ID} .grabby-badge[hidden] { display: none; }
       #${TOOLBAR_ID} button.grabby-btn-active {
         color: var(--grabby-toolbar-active, #2563eb);
@@ -183,29 +173,13 @@ export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: Tool
         opacity: 1;
         transition: max-width 0.25s ease, opacity 0.2s ease, margin 0.25s ease;
       }
-      #${TOOLBAR_ID} .grabby-toolbar-status {
-        padding: 0 6px;
+      #${TOOLBAR_ID} .grabby-toolbar-status:empty { display: none; }
+      #${TOOLBAR_ID} .grabby-toolbar-status button {
+        width: auto;
+        padding: 0 10px;
         font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         white-space: nowrap;
-        color: #15803d;
-      }
-      #${TOOLBAR_ID} .grabby-toolbar-status[data-tone="ok"]::before { content: "✓ "; }
-      #${TOOLBAR_ID} .grabby-toolbar-status[data-tone="busy"] { color: var(--grabby-toolbar-text, #64748b); }
-      #${TOOLBAR_ID} .grabby-toolbar-status[data-tone="error"] { color: #b91c1c; }
-      #${TOOLBAR_ID} .grabby-toolbar-status[hidden],
-      #${TOOLBAR_ID} button[hidden] { display: none; }
-      #${TOOLBAR_ID} button.grabby-btn-finish {
-        width: auto;
-        padding: 0 14px;
-        margin-left: 2px;
-        border-radius: 16px;
-        font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        background: var(--grabby-accent, #2563eb);
-        color: #fff;
-      }
-      #${TOOLBAR_ID} button.grabby-btn-finish:hover {
-        background: var(--grabby-accent-hover, #1d4ed8);
-        color: #fff;
+        color: #b91c1c;
       }
       #${TOOLBAR_ID} button.grabby-btn-expand {
         position: absolute;
@@ -315,20 +289,7 @@ export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: Tool
       status = document.createElement('span');
       status.className = 'grabby-toolbar-status';
       status.setAttribute('role', 'status');
-      status.hidden = true;
-      buttons.finish = document.createElement('button');
-      buttons.finish.type = 'button';
-      buttons.finish.className = 'grabby-btn-finish';
-      buttons.finish.textContent = 'Finish review';
-      buttons.finish.setAttribute('data-grabby-btn', 'finish');
-      buttons.finish.hidden = true;
-      buttons.finish.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        callbacks.onFinish?.();
-      });
       content.appendChild(status);
-      content.appendChild(buttons.finish);
       allElements.add(status);
     }
     if (!options.hideEnable) content.appendChild(buttons.enable);
@@ -373,20 +334,24 @@ export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: Tool
         buttons.selection.classList.remove('grabby-btn-active');
       }
 
-      const count = state.toolbar.comments.length;
+      const unread = options.unread?.() ?? 0;
+      const count = unread || state.toolbar.comments.length;
       for (const b of [badge, expandBadge]) {
         if (!b) continue;
+        b.classList.toggle('grabby-badge-unread', unread > 0);
         b.hidden = count === 0;
         b.textContent = count > 99 ? '99+' : String(count);
       }
-      buttons.history.setAttribute('aria-label', count ? `Comments (${count})` : 'Comments');
+      buttons.history.setAttribute('aria-label', count ? `Comments (${count}${unread ? ' unread' : ''})` : 'Comments');
 
-      if (status && buttons.finish) {
-        const summary = syncSummary(state.toolbar.comments);
-        status.hidden = !summary;
-        status.textContent = summary?.text ?? '';
-        status.dataset.tone = summary?.tone ?? '';
-        buttons.finish.hidden = count === 0;
+      if (status) {
+        const failed = state.toolbar.comments.some((c) => c.sync === 'failed');
+        // Only on a change, so the button keeps its focus.
+        if (failed !== !!status.firstChild) {
+          status.replaceChildren(...(failed
+            ? [h('button', { type: 'button', 'data-grabby-btn': 'retry', onclick: (e: Event) => { e.stopPropagation(); callbacks.onRetry?.(); } }, 'Not sent · Try again')]
+            : []));
+        }
       }
 
       if (state.options.enabled) {
@@ -423,7 +388,7 @@ export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: Tool
       const chrome = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
         .reduce((sum, k) => sum + (parseFloat(cs[k as 'paddingLeft']) || 0), 0);
       container.style.width = `${(content?.offsetWidth ?? 0) + chrome}px`;
-      // Back to auto afterwards, so the toolbar fits a status or Finish button that appears later.
+      // Back to auto afterwards, so the toolbar fits a retry button that appears later.
       morphTimer = setTimeout(() => {
         morphTimer = null;
         if (!collapsed && container) container.style.width = '';

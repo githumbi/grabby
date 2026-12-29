@@ -1,4 +1,4 @@
-import type { GrabbyComment, DetailLevel, CommentAuthor } from '../types';
+import type { GrabbyComment, GrabbyReply, DetailLevel, CommentAuthor } from '../types';
 
 export interface ExportEnv {
   /** Page origin shown in the header, e.g. "localhost:4200". */
@@ -25,9 +25,20 @@ function authorKey(a: CommentAuthor): string {
   return a.anonymous || !a.name ? `anon:${a.sessionId}` : `name:${a.name}`;
 }
 
+/** Separates replies in compact output, so user text may not contain it. */
+const REPLY_MARK = '↳';
+
+const unmark = (text: string) => text.replaceAll(REPLY_MARK, '->');
+
+/** User text on one line: names everywhere (stored ones may predate the collector's own cleaning), everything in compact output. */
+function oneLine(text: string | null): string {
+  return unmark((text ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim());
+}
+
 export function authorLabel(a: CommentAuthor): string {
-  if (!a.anonymous && a.name) return a.name;
-  return `Anonymous ${a.sessionId.replace(/-/g, '').slice(0, 4)}`;
+  const name = a.anonymous ? '' : oneLine(a.name);
+  if (name) return name;
+  return `Anonymous ${a.sessionId.replace(/^pub_|-/g, '').slice(0, 4)}`;
 }
 
 function basename(path: string): string {
@@ -40,7 +51,7 @@ function location(file: string, line: number | null, full: boolean): string {
 }
 
 function indent(text: string, pad: string): string {
-  return text.split('\n').map((l, i) => (i === 0 ? l : `${pad}${l}`)).join('\n');
+  return text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((l, i) => (i === 0 ? l : `${pad}${l}`)).join('\n');
 }
 
 function uniq<T>(values: T[]): T[] {
@@ -71,7 +82,7 @@ function header(comments: GrabbyComment[], env: ExportEnv, ctx: Context): string
     const people = uniq(comments.map((c) => authorLabel(c.author)));
     lines.push(`From: ${people.join(', ')}`);
   }
-  return lines;
+  return lines.map(unmark);
 }
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
@@ -79,6 +90,15 @@ const pct = (v: number) => `${Math.round(v * 100)}%`;
 /** Where a multi-element comment's elements are, one short reference each. */
 function memberRefs(c: GrabbyComment, full: boolean): string {
   return (c.members ?? []).map((m) => (m.source ? location(m.source.file, m.source.line, full) : m.selector)).join(', ');
+}
+
+/** Every string in a value on one line; page data stored by older collectors may hold line breaks. */
+function flatten<T>(value: T): T;
+function flatten(value: unknown): unknown {
+  if (typeof value === 'string') return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
+  if (Array.isArray(value)) return value.map((v) => flatten(v));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [flatten(k), flatten(v)]));
+  return value;
 }
 
 function compactLine(c: GrabbyComment, i: number, ctx: Context): string {
@@ -89,15 +109,25 @@ function compactLine(c: GrabbyComment, i: number, ctx: Context): string {
     ? `[${c.members.length} elements] ${memberRefs(c, true)}`
     : c.area ? `[area] in ${own}` : own;
   const who = ctx.showAuthors ? ` (${authorLabel(c.author)})` : '';
+  const approved = c.approved ? ' (client approved)' : '';
   const route = ctx.showRoutes ? ` [${c.page.route}]` : '';
   const id = ctx.showIds ? ` [id ${c.id}]` : '';
-  return `${i}. ${parts}${route} — ${indent(c.comment, '   ')}${who}${id}`;
+  const thread = (c.replies ?? []).map((r) => ` ${REPLY_MARK} ${replyWho(r)}: ${oneLine(r.text)}`).join('');
+  return `${i}. ${unmark(`${parts}${route}`)} — ${oneLine(c.comment)}${who}${approved}${id}${thread}`;
+}
+
+/** Who wrote a reply. The role comes from the collector and goes first, where a name can't imitate it. */
+function replyWho(r: GrabbyReply): string {
+  const role = r.author.role === 'team' ? 'team' : 'reviewer';
+  const name = oneLine(r.author.name);
+  return `${role} reply${name ? ` from ${name}` : ''}`;
 }
 
 function detailBlock(c: GrabbyComment, i: number, ctx: Context, groupHasSource: boolean, headedComponent: string | null): string[] {
   const t = c.target;
   const full = ctx.level === 'detailed';
-  const lines = [`${i}. ${indent(c.comment, '   ')}`];
+  // Deeper than the list markers below, so the text can't pass for a fact or a reply.
+  const lines = [`${i}. ${indent(c.comment, '       ')}`];
   const b = (text: string) => lines.push(`   - ${text}`);
 
   const where: string[] = [`\`${t.preview}\``, `(${t.kind})`];
@@ -143,6 +173,14 @@ function detailBlock(c: GrabbyComment, i: number, ctx: Context, groupHasSource: 
 
   if (c.screenshot?.url) b(`screenshot: ${c.screenshot.url}`);
 
+  // The thread can change what is being asked for, so an agent sees all of it.
+  if (c.replies?.length) {
+    b('replies:');
+    for (const r of c.replies) lines.push(`     - ${replyWho(r)}: ${indent(r.text, '       ')}`);
+  }
+
+  if (c.approved) b('client approved');
+
   const meta: string[] = [];
   if (ctx.showAuthors) meta.push(`by ${authorLabel(c.author)}`);
   if (ctx.showRoutes) meta.push(`on ${c.page.route}`);
@@ -158,7 +196,8 @@ function detailBlock(c: GrabbyComment, i: number, ctx: Context, groupHasSource: 
  */
 export function formatExport(comments: GrabbyComment[], level: DetailLevel = 'standard', env: ExportEnv = {}): string {
   if (comments.length === 0) return '';
-  const ordered = [...comments].sort((a, b) => a.createdAt - b.createdAt);
+  // Only the comment and reply texts may span lines; those are indented where they are printed.
+  const ordered = comments.map((c) => ({ ...flatten(c), comment: c.comment, replies: c.replies })).sort((a, b) => a.createdAt - b.createdAt);
   const authors = uniq(ordered.map((c) => authorKey(c.author)));
   const ctx: Context = {
     level,

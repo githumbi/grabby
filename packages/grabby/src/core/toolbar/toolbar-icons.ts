@@ -38,3 +38,13 @@ export const ICON_CHECK_SMALL: IconSpec = {
     { tag: 'path', attrs: { d: 'M2 5.5l2 2 4-4', stroke: '#fff', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' } },
   ],
 };
+
+export const ICON_EDIT: IconSpec = {
+  size: 12,
+  shapes: paths('M10.5 2.5l3 3L6 13H3v-3z', 'M9 4l3 3'),
+};
+
+export const ICON_DELETE: IconSpec = {
+  size: 14,
+  shapes: paths('M2.5 4h11M6 4V2.5h4V4M4 4l.6 9.5h6.8L12 4M6.7 7v3.5M9.3 7v3.5'),
+};

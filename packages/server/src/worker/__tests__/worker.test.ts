@@ -35,6 +35,14 @@ describe.skipIf(!hasSqlite)('worker', () => {
     const img = await worker.fetch(new Request(`https://g.example.workers.dev/v1/screenshots/${c.id}`, { headers: { authorization: `Bearer ${SK}` } }), env, ctx);
     expect(img.headers.get('content-type')).toBe('image/webp');
   });
+
+  it('shares comments between reviewers when GRABBY_SHARED_THREADS is set', async () => {
+    const env: WorkerEnv = { DB: await sqliteD1(), GRABBY_PUBLIC_KEY: PK, GRABBY_ADMIN_TOKEN: SK, GRABBY_ALLOWED_ORIGINS: SITE, GRABBY_SHARED_THREADS: '1' };
+    const site = { origin: SITE, 'x-grabby-key': PK };
+    await worker.fetch(new Request('https://g.example.workers.dev/v1/comments', { method: 'POST', headers: site, body: JSON.stringify({ comment: incoming() }) }), env, ctx);
+    const res = await worker.fetch(new Request('https://g.example.workers.dev/v1/threads', { headers: { ...site, 'x-grabby-session': 'sess_bbbbbbbbbbbb' } }), env, ctx);
+    expect(await res.json()).toMatchObject({ role: 'reviewer', shared: true, comments: [{ author: { sessionId: expect.stringMatching(/^pub_[0-9a-f]{16}$/) } }] });
+  });
 });
 
 describe('worker bundle', () => {

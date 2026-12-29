@@ -9,6 +9,7 @@ import { toOrigin } from '../utils/detect-site';
 const runServer = vi.fn();
 vi.mock('../utils/server-cli', () => ({ runServer: (...args: unknown[]) => runServer(...args) }));
 const { share, siteTarget, setSettleTime } = await import('../commands/share');
+const { teamLink } = await import('../commands/team-link');
 setSettleTime(300);
 const { detectStack } = await import('../utils/detect-stack');
 
@@ -157,6 +158,30 @@ describe('share', () => {
     expect(JSON.parse(readFileSync(join(dir, '.grabby', 'config.json'), 'utf8')).adminToken).toBe('sk_new_admin_token_0123456789');
     await share({ cwd: dir, yes: true, noMcp: true, rotate: true });
     expect(sent.some((s) => s.url.endsWith('/v1/admin/inbox-token'))).toBe(true);
+  });
+
+  it('passes the shared comments choice to the deploy and remembers it', async () => {
+    const lastArgs = () => (runServer.mock.calls.at(-1) as [string[]])[0];
+    const saved = () => JSON.parse(readFileSync(join(dir, '.grabby', 'config.json'), 'utf8'));
+    const run = (sharedComments?: boolean) => share({ cwd: dir, origins: ['shop.example'], yes: true, noMcp: true, sharedComments });
+    await run();
+    expect(lastArgs().join(' ')).not.toContain('shared-comments');
+    expect(saved()).not.toHaveProperty('sharedComments');
+    await run(true);
+    expect(lastArgs()).toContain('--shared-comments');
+    await run();
+    expect(lastArgs()).toContain('--shared-comments');
+    expect(saved().sharedComments).toBe(true);
+    await run(false);
+    expect(lastArgs()).toContain('--no-shared-comments');
+    expect(saved().sharedComments).toBe(false);
+  });
+
+  it('prints the private team link for the live site', async () => {
+    expect(() => teamLink({ cwd: dir })).toThrow(/share/);
+    await share({ cwd: dir, origins: ['http://localhost:3000', 'shop.example'], yes: true, noMcp: true });
+    expect(teamLink({ cwd: dir })).toBe('https://shop.example/?grabby=pk_new#grabby-team=ik_one');
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toMatch(/private/);
   });
 
   it('on a new computer, keeps the project key already in the site', async () => {
