@@ -1,4 +1,4 @@
-import type { GrabbyComment, GrabbyReply, DetailLevel, CommentAuthor } from '../types';
+import type { GrabbyAttachment, GrabbyComment, GrabbyReply, DetailLevel, CommentAuthor } from '../types';
 
 export interface ExportEnv {
   /** Page origin shown in the header, e.g. "localhost:4200". */
@@ -16,6 +16,14 @@ export function estimateTokens(text: string): number {
 const STYLE_FACTS = new Set(['styles', 'layout', 'computed']);
 /** Facts that are often already visible in the preview; skipped when they are. */
 const PREVIEW_FACTS = new Set(['label', 'type', 'text', 'href', 'placeholder', 'alt', 'src', 'title']);
+
+/** Labels the export writes itself. */
+const OWN_LABELS = new Set(['selector', 'region', 'inside', 'screenshot', 'attachments', 'replies', 'id']);
+
+/** The facts that are printed. Their names come from a browser too, and one mustn't pass for a line of the export's own. */
+function factEntries(facts: Record<string, string>): Array<[string, string]> {
+  return Object.entries(facts).filter(([k]) => /^[a-z][\w-]*$/i.test(k) && !OWN_LABELS.has(k.toLowerCase()));
+}
 
 function inPreview(preview: string, value: string): boolean {
   return value.length > 0 && (preview.includes(`>${value}<`) || preview.includes(`"${value}"`) || preview.includes(`>${value}`));
@@ -56,6 +64,16 @@ function indent(text: string, pad: string): string {
 
 function uniq<T>(values: T[]): T[] {
   return Array.from(new Set(values));
+}
+
+/** Where the collector serves the attached images. Only ids it can have given out are printed. */
+function imagePaths(from: { attachments?: GrabbyAttachment[] }): string[] {
+  return (from.attachments ?? []).filter((a) => !a.localId && /^[\w-]{1,64}$/.test(a.id)).map((a) => `/v1/attachments/${a.id}`);
+}
+
+function imageCount(from: { attachments?: GrabbyAttachment[] }): string {
+  const n = imagePaths(from).length;
+  return n ? ` (+${n} image${n === 1 ? '' : 's'})` : '';
 }
 
 interface Context {
@@ -112,15 +130,16 @@ function compactLine(c: GrabbyComment, i: number, ctx: Context): string {
   const approved = c.approved ? ' (client approved)' : '';
   const route = ctx.showRoutes ? ` [${c.page.route}]` : '';
   const id = ctx.showIds ? ` [id ${c.id}]` : '';
-  const thread = (c.replies ?? []).map((r) => ` ${REPLY_MARK} ${replyWho(r)}: ${oneLine(r.text)}`).join('');
-  return `${i}. ${unmark(`${parts}${route}`)} — ${oneLine(c.comment)}${who}${approved}${id}${thread}`;
+  const thread = (c.replies ?? []).map((r) => ` ${REPLY_MARK} ${replyWho(r)}: ${oneLine(r.text)}${imageCount(r)}`).join('');
+  return `${i}. ${unmark(`${parts}${route}`)} — ${oneLine(c.comment)}${who}${approved}${imageCount(c)}${id}${thread}`;
 }
+
+const replyRole = (r: GrabbyReply) => (r.author.role === 'team' ? 'team' : 'reviewer');
 
 /** Who wrote a reply. The role comes from the collector and goes first, where a name can't imitate it. */
 function replyWho(r: GrabbyReply): string {
-  const role = r.author.role === 'team' ? 'team' : 'reviewer';
   const name = oneLine(r.author.name);
-  return `${role} reply${name ? ` from ${name}` : ''}`;
+  return `${replyRole(r)} reply${name ? ` from ${name}` : ''}`;
 }
 
 function detailBlock(c: GrabbyComment, i: number, ctx: Context, groupHasSource: boolean, headedComponent: string | null): string[] {
@@ -155,10 +174,10 @@ function detailBlock(c: GrabbyComment, i: number, ctx: Context, groupHasSource: 
   // A selector is only worth tokens when there's no file to point at.
   if (!t.source || full) b(`selector: \`${t.selector}\``);
 
-  const plain = Object.entries(t.facts)
+  const plain = factEntries(t.facts)
     .filter(([k, v]) => !STYLE_FACTS.has(k) && !(PREVIEW_FACTS.has(k) && !full && inPreview(t.preview, v)));
   if (plain.length) b(plain.map(([k, v]) => `${k}: ${v}`).join(' · '));
-  for (const [k, v] of Object.entries(t.facts)) if (STYLE_FACTS.has(k)) b(`${k}: ${v}`);
+  for (const [k, v] of factEntries(t.facts)) if (STYLE_FACTS.has(k)) b(`${k}: ${v}`);
 
   // The first frame is the element's own component; it's already named above.
   const parents = t.stack.filter((f, i) => !(i === 0 && (t.source || f.name === t.component)));
@@ -167,16 +186,24 @@ function detailBlock(c: GrabbyComment, i: number, ctx: Context, groupHasSource: 
   }
 
   if (full) {
-    for (const [k, v] of Object.entries(t.extra)) b(`${k}: ${v}`);
+    for (const [k, v] of factEntries(t.extra)) b(`${k}: ${v}`);
     b(`viewport: ${c.page.viewport[0]}×${c.page.viewport[1]}`);
   }
 
   if (c.screenshot?.url) b(`screenshot: ${c.screenshot.url}`);
 
+  const images = imagePaths(c);
+  if (images.length) b(`attachments: ${images.join(', ')}`);
+
   // The thread can change what is being asked for, so an agent sees all of it.
   if (c.replies?.length) {
     b('replies:');
-    for (const r of c.replies) lines.push(`     - ${replyWho(r)}: ${indent(r.text, '       ')}`);
+    for (const r of c.replies) {
+      lines.push(`     - ${replyWho(r)}: ${indent(r.text, '       ')}`);
+      // An entry of its own at the list's depth, where reply text can't reach.
+      const attached = imagePaths(r);
+      if (attached.length) lines.push(`     - ${replyRole(r)} reply attachments: ${attached.join(', ')}`);
+    }
   }
 
   if (c.approved) b('client approved');

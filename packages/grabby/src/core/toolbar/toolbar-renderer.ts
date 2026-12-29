@@ -45,6 +45,8 @@ export interface ToolbarOptions {
   hideEnable?: boolean;
   /** Offer to send comments again when they failed (live mode). */
   review?: boolean;
+  /** What the comments button counts. Default: the comments kept in this browser. */
+  count?: () => number;
   /** Threads with a reply this person hasn't opened; shown in red instead of the count. */
   unread?: () => number;
 }
@@ -146,8 +148,11 @@ export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: Tool
         color: #fff;
         font: 700 9px/15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         text-align: center;
+        white-space: nowrap;
         pointer-events: none;
       }
+      /* Three digits: the button widens so they don't cover its icon. */
+      #${TOOLBAR_ID} button.grabby-btn-wide { width: 44px; justify-content: flex-start; padding-left: 8px; }
       #${TOOLBAR_ID} .grabby-badge-unread { background: #dc2626; }
       #${TOOLBAR_ID} .grabby-badge[hidden] { display: none; }
       #${TOOLBAR_ID} button.grabby-btn-active {
@@ -194,6 +199,8 @@ export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: Tool
         transition: opacity 0.2s ease-out, scale 0.3s ${EASE_OUT_EXPO}, visibility 0s 0.2s;
       }
       #${TOOLBAR_ID} button.grabby-btn-expand .grabby-badge { top: -3px; right: -5px; }
+      /* Centred, where the round button is wide enough not to clip it. */
+      #${TOOLBAR_ID} button.grabby-btn-expand .grabby-badge-wide { top: 0; right: 50%; translate: 50%; }
       #${TOOLBAR_ID}.grabby-toolbar-collapsed {
         left: calc(100% - 20px - ${COLLAPSED_SIZE / 2}px);
         padding: 4px;
@@ -335,13 +342,15 @@ export function createToolbarRenderer(callbacks: ToolbarCallbacks, options: Tool
       }
 
       const unread = options.unread?.() ?? 0;
-      const count = unread || state.toolbar.comments.length;
+      const count = unread || (options.count?.() ?? state.toolbar.comments.length);
       for (const b of [badge, expandBadge]) {
         if (!b) continue;
         b.classList.toggle('grabby-badge-unread', unread > 0);
         b.hidden = count === 0;
-        b.textContent = count > 99 ? '99+' : String(count);
+        b.classList.toggle('grabby-badge-wide', count > 99);
+        b.textContent = count > 999 ? '999+' : String(count);
       }
+      buttons.history.classList.toggle('grabby-btn-wide', count > 99);
       buttons.history.setAttribute('aria-label', count ? `Comments (${count}${unread ? ' unread' : ''})` : 'Comments');
 
       if (status) {

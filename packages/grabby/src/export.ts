@@ -8,6 +8,7 @@ export type {
   GrabbyTarget,
   GrabbyMember,
   GrabbyReply,
+  GrabbyAttachment,
   AreaBox,
   TargetKind,
   DetailLevel,

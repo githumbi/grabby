@@ -17,7 +17,7 @@ pnpm workspace + Turbo, Node 20+.
 | `packages/grabby` | `@githumbi/grabby`: browser toolbar, capture, framework adapters, build plugin, CLI (`init`, `share`, `inbox`, `alerts`, `add mcp`, `pull`) |
 | `packages/server` | `@githumbi/grabby-server`: the collector (`init`/`start`/`mcp`/`pull`/`deploy cloudflare`), REST API, inbox, alerts, MCP tools. Runs on Node (JSON file store) and as a Cloudflare Worker (D1) |
 | `examples/*` | `angular-19-app`, `react-vite`, `vue-vite`, `svelte-vite`, `plain-html` (`index.html` local mode, `live.html` live mode) |
-| `scripts/check-size.mjs` | bundle budgets: loader and `/live` ≤ 1 KB gzip, script build ≤ 58 KB (raised from 56 KB on 2026-12-29 for comment threads), Worker (inbox included) ≤ 64 KB |
+| `scripts/check-size.mjs` | bundle budgets: loader and `/live` ≤ 1 KB gzip, script build ≤ 62 KB (56 KB until 2026-12-29; raised for comment threads, then image attachments), Worker (inbox included) ≤ 64 KB |
 | `.mcp.json` | MCP server entry (`node packages/server/dist/cli.js mcp`); any harness that reads MCP config can use it |
 
 ```bash

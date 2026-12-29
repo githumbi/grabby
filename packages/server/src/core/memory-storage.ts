@@ -1,11 +1,12 @@
 import type { GrabbyReply } from '@githumbi/grabby/export';
 import { applyFilter, computeStats, type Approval, type ListFilter, type StoredComment } from './types';
-import { mayUpdate, type ScreenshotMeta, type Storage } from './storage';
+import { attachmentRecord, attachmentSlot, mayUpdate, type ScreenshotMeta, type Storage } from './storage';
 
 /** In-memory storage for tests, and the reference for the other backends. */
 export class MemoryStorage implements Storage {
   private comments = new Map<string, StoredComment>();
   private shots = new Map<string, Uint8Array>();
+  private images = new Map<string, { commentId: string; data: Uint8Array }>();
   private settings = new Map<string, string>();
 
   async list(filter: ListFilter = {}) {
@@ -66,6 +67,7 @@ export class MemoryStorage implements Storage {
     for (const id of ids) {
       if (this.comments.delete(id)) n++;
       this.shots.delete(id);
+      for (const [aid, image] of this.images) if (image.commentId === id) this.images.delete(aid);
     }
     return n;
   }
@@ -84,6 +86,22 @@ export class MemoryStorage implements Storage {
 
   async getScreenshot(id: string) {
     return this.shots.get(id) ?? null;
+  }
+
+  async putAttachment(commentId: string, aid: string, data: Uint8Array, meta: ScreenshotMeta, replyId?: string) {
+    const c = this.comments.get(commentId);
+    const slot = c && attachmentSlot(c, aid, replyId);
+    if (!c || !slot || (this.images.get(aid)?.commentId ?? commentId) !== commentId) return null;
+    if (slot === 'full') return slot;
+    const target = slot.reply < 0 ? c : c.replies![slot.reply];
+    const list = target.attachments ??= [];
+    list[slot.index < 0 ? list.length : slot.index] = attachmentRecord(aid, meta);
+    this.images.set(aid, { commentId, data: data.slice() });
+    return structuredClone(c);
+  }
+
+  async getAttachment(aid: string) {
+    return this.images.get(aid) ?? null;
   }
 
   async getSetting(key: string) {

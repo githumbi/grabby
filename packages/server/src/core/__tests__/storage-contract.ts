@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import type { Storage } from '../storage';
-import { PNG, stored } from './fixtures';
+import { PNG, WEBP, stored } from './fixtures';
 
 /** Behaviour every storage backend must share. Run it with a fresh backend per test. */
 export function storageContract(name: string, make: () => Promise<Storage> | Storage) {
@@ -117,6 +117,76 @@ export function storageContract(name: string, make: () => Promise<Storage> | Sto
       expect(Array.from((await s.getScreenshot(c.id)) ?? [])).toEqual(Array.from(PNG));
       await s.remove([c.id]);
       expect(await s.getScreenshot(c.id)).toBeNull();
+    });
+
+    describe('attachments', () => {
+      const png = { type: 'image/png', ext: 'png', width: 10, height: 5 };
+      const webp = { type: 'image/webp', ext: 'webp', width: 7, height: 8 };
+      const reply = (id: string) => ({ id, createdAt: 5, text: 'See this', author: { name: null, role: 'reviewer' as const } });
+      const bytes = async (aid: string) => Array.from((await s.getAttachment(aid))?.data ?? []);
+
+      it('stores images on a comment and on a reply, keeps them through edits, and drops them with the comment', async () => {
+        const [c, other] = [stored(), stored()];
+        expect(await s.putAttachment(c.id, 'att_00000001', PNG, png)).toBeNull();
+        expect(await s.getAttachment('att_00000001')).toBeNull();
+        await s.upsert(c);
+        await s.upsert(other);
+        await s.addReply(c.id, reply('rep_00000001'));
+        await s.addReply(c.id, reply('rep_00000002'));
+        expect(await s.putAttachment(c.id, 'att_00000009', PNG, png, 'rep_missing_0')).toBeNull();
+        expect(await s.putAttachment(c.id, 'att_00000001', PNG, png)).toMatchObject({ attachments: [{ id: 'att_00000001', type: 'image/png', width: 10, height: 5 }] });
+        await s.putAttachment(c.id, 'att_00000002', WEBP, webp, 'rep_00000002');
+        await s.putAttachment(other.id, 'att_00000003', PNG, png);
+        await s.upsert({ ...c, comment: 'edited' });
+        await s.addReply(c.id, reply('rep_00000003'));
+        const after = await s.get(c.id);
+        expect(after?.attachments).toEqual([{ id: 'att_00000001', type: 'image/png', width: 10, height: 5 }]);
+        expect(after?.replies?.map((r) => r.attachments)).toEqual([undefined, [{ id: 'att_00000002', type: 'image/webp', width: 7, height: 8 }], undefined]);
+        expect((await s.getAttachment('att_00000002'))?.commentId).toBe(c.id);
+        expect(await bytes('att_00000002')).toEqual(Array.from(WEBP));
+
+        await s.remove([c.id]);
+        expect(await s.getAttachment('att_00000001')).toBeNull();
+        expect(await s.getAttachment('att_00000002')).toBeNull();
+        expect(await bytes('att_00000003')).toEqual(Array.from(PNG));
+      });
+
+      it('replaces an image in place, and holds three per target even when they arrive together', async () => {
+        const c = stored();
+        await s.upsert(c);
+        await s.addReply(c.id, reply('rep_00000001'));
+        const ids = [1, 2, 3, 4, 5].map((n) => `att_0000000${n}`);
+        const results = await Promise.all(ids.map((aid) => s.putAttachment(c.id, aid, PNG, png)));
+        expect(results.filter((r) => r === 'full')).toHaveLength(2);
+        const kept = (await s.get(c.id))!.attachments!.map((a) => a.id);
+        expect(kept).toHaveLength(3);
+        for (const aid of ids) expect(Boolean(await s.getAttachment(aid))).toBe(kept.includes(aid));
+        await s.putAttachment(c.id, kept[1], WEBP, webp);
+        expect((await s.get(c.id))?.attachments).toMatchObject([{ id: kept[0] }, { id: kept[1], type: 'image/webp', width: 7 }, { id: kept[2] }]);
+        expect(await bytes(kept[1])).toEqual(Array.from(WEBP));
+        expect(await s.putAttachment(c.id, 'att_reply_001', PNG, png, 'rep_00000001')).toMatchObject({ replies: [{ attachments: [{ id: 'att_reply_001' }] }] });
+      });
+
+      it('records a retry that arrives with the first try once', async () => {
+        const c = stored();
+        await s.upsert(c);
+        await Promise.all([1, 2].map(() => s.putAttachment(c.id, 'att_00000001', PNG, png)));
+        expect((await s.get(c.id))?.attachments).toHaveLength(1);
+      });
+
+      it('refuses an id already used on another comment or another part of the thread', async () => {
+        const [c, other] = [stored(), stored()];
+        for (const x of [c, other]) await s.upsert(x);
+        await s.addReply(c.id, reply('rep_00000001'));
+        await s.putAttachment(c.id, 'att_00000001', PNG, png);
+        await s.putAttachment(c.id, 'att_00000002', PNG, png, 'rep_00000001');
+        expect(await s.putAttachment(other.id, 'att_00000001', WEBP, webp)).toBeNull();
+        expect(await s.putAttachment(other.id, 'att_00000002', WEBP, webp)).toBeNull();
+        expect(await s.putAttachment(c.id, 'att_00000001', WEBP, webp, 'rep_00000001')).toBeNull();
+        expect(await s.putAttachment(c.id, 'att_00000002', WEBP, webp)).toBeNull();
+        for (const aid of ['att_00000001', 'att_00000002']) expect(await bytes(aid)).toEqual(Array.from(PNG));
+        expect(await s.get(other.id)).not.toHaveProperty('attachments');
+      });
     });
 
     it('keeps settings, and claims one only when it holds the expected value', async () => {

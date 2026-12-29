@@ -1,4 +1,4 @@
-import type { GrabbyComment } from '../types';
+import type { GrabbyAttachment, GrabbyComment } from '../types';
 import { allSessionIds, getTeamToken, setTeamToken } from '../identity/session';
 
 export type ThreadRole = 'team' | 'reviewer';
@@ -10,6 +10,8 @@ export interface ThreadList {
   shared?: boolean;
   /** Public refs of this reviewer's sessions. */
   me?: string[];
+  /** The collector takes images on comments and replies. */
+  attachments?: boolean;
 }
 
 export interface ThreadsDeps {
@@ -28,6 +30,9 @@ export interface Threads {
   setStatus(commentId: string, status: 'open' | 'resolved'): Promise<boolean>;
   /** Reviewer only: say a comment is done, or take that back; null when it didn't go through. */
   setApproved(commentId: string, approved: boolean, name: string | null): Promise<GrabbyComment | null>;
+  /** Uploads an image to a reply, trying three times; false when it didn't go through. */
+  putReplyImage(commentId: string, replyId: string, image: GrabbyAttachment, blob: Blob): Promise<boolean>;
+  getImage(id: string): Promise<Blob | null>;
   isTeam(): boolean;
 }
 
@@ -45,22 +50,22 @@ function trimTrailingSlashes(url: string): string {
 export function createThreads(deps: ThreadsDeps): Threads {
   const base = trimTrailingSlashes(deps.server);
 
-  function headers(json: boolean): Record<string, string> {
+  function headers(type?: string): Record<string, string> {
     const team = getTeamToken();
     return {
       ...(deps.projectKey ? { 'X-Grabby-Key': deps.projectKey } : {}),
       ...(team ? { Authorization: `Bearer ${team}` } : { 'X-Grabby-Session': allSessionIds().join(',') }),
-      ...(json ? { 'Content-Type': 'application/json' } : {}),
+      ...(type ? { 'Content-Type': type } : {}),
     };
   }
 
-  async function call(path: string, init: { method?: string; body?: unknown } = {}): Promise<Response | null> {
+  async function call(path: string, init: { method?: string; body?: unknown; blob?: Blob; cache?: RequestCache } = {}): Promise<Response | null> {
     const send = () => fetch(`${base}${path}`, {
       method: init.method ?? 'GET',
       credentials: 'omit',
-      cache: 'no-store',
-      headers: headers(init.body !== undefined),
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      cache: init.cache ?? 'no-store',
+      headers: headers(init.blob ? init.blob.type : init.body !== undefined ? 'application/json' : undefined),
+      ...(init.blob ? { body: init.blob } : init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
     try {
       let res = await send();
@@ -99,6 +104,7 @@ export function createThreads(deps: ThreadsDeps): Threads {
           comments: body.comments,
           ...(typeof body.shared === 'boolean' ? { shared: body.shared } : {}),
           me: Array.isArray(body.me) ? body.me : [],
+          attachments: body.attachments === true,
         };
       } catch {
         return null;
@@ -112,6 +118,21 @@ export function createThreads(deps: ThreadsDeps): Threads {
     async setStatus(commentId, status) {
       const res = await call(`/v1/comments/${encodeURIComponent(commentId)}`, { method: 'PATCH', body: { status } });
       return !!res?.ok;
+    },
+
+    async putReplyImage(commentId, replyId, { id, width, height }, blob) {
+      const path = `/v1/comments/${encodeURIComponent(commentId)}/attachments/${encodeURIComponent(id)}?w=${width}&h=${height}&reply=${encodeURIComponent(replyId)}`;
+      for (let wait = 1000; ; wait *= 3) {
+        const res = await call(path, { method: 'PUT', blob });
+        if (res?.ok) return true;
+        if (wait > 3000 || (res && res.status < 500 && res.status !== 429)) return false;
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    },
+
+    async getImage(id) {
+      const res = await call(`/v1/attachments/${encodeURIComponent(id)}`, { cache: 'default' });
+      return res?.ok ? res.blob().catch(() => null) : null;
     },
 
     isTeam: () => !!getTeamToken(),

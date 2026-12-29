@@ -14,7 +14,7 @@ import { initConfig, trimTrailingSlashes, type ServerConfig } from '../config';
 const SITE = 'https://shop.example';
 const PK = 'pk_testtesttesttest';
 const SK = 'sk_admintokenadmintokenadmin';
-const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 '), Buffer.alloc(20)]);
+const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 '), Buffer.alloc(7), Buffer.from([0x9d, 0x01, 0x2a, 7, 0, 8, 0]), Buffer.alloc(6)]);
 
 let seq = 0;
 function comment(overrides: Record<string, unknown> = {}) {
@@ -188,6 +188,32 @@ describe('grabby-server', () => {
       await callTool(local, 'grabby_resolve', { ids: [c.id] });
       expect(said(await callTool(local, 'grabby_reopen', { ids: [c.id] }))).toBe('Reopened 1 comment.');
       expect((await pull(local, { format: 'json', after: 'keep' })).text).not.toContain('jane@example.com');
+    });
+  });
+
+  describe('attachments', () => {
+    beforeEach(() => boot({ public: false }));
+
+    it('reach an agent after the screenshot, six images at most, locally and over HTTP', async () => {
+      const c = comment();
+      await post({ comment: c }, { origin: 'http://localhost:3000' });
+      const headers = { origin: 'http://localhost:3000', 'x-grabby-session': c.author.sessionId };
+      const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]), Buffer.from('IHDR'), Buffer.from([0, 0, 0, 10, 0, 0, 0, 5])]);
+      const upload = async (what: string, body: Buffer) => expect((await call(port, 'PUT', `/v1/comments/${c.id}/${what}`, { headers, body })).status).toBe(200);
+      await upload('attachments/att_0000001', PNG);
+      await upload('screenshot', WEBP);
+      const remote = new RemoteSource(`http://127.0.0.1:${port}`, SK);
+      const images = async (source: LocalSource | RemoteSource) =>
+        (await callTool(source, 'grabby_get_comment', { id: c.id })).content.slice(1).map((x) => ('mimeType' in x ? x.mimeType : x.text));
+      for (const source of [remote, new LocalSource(store)]) expect(await images(source)).toEqual(['image/webp', 'image/png']);
+
+      await upload('attachments/att_0000002', PNG);
+      await upload('attachments/att_0000003', PNG);
+      await call(port, 'POST', `/v1/comments/${c.id}/replies`, { headers, body: JSON.stringify({ reply: { id: 'rep_0000001', text: 'More' } }) });
+      for (const n of [4, 5, 6]) await upload(`attachments/att_000000${n}?reply=rep_0000001`, PNG);
+      for (const source of [remote, new LocalSource(store)]) {
+        expect(await images(source)).toEqual(['image/webp', ...Array(5).fill('image/png'), '1 more attached image(s) not shown.']);
+      }
     });
   });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseApprovalPayload, parseCommentPayload, parseEmail, parseReplyPayload, toStoredShape } from '../validate';
+import { parseApprovalPayload, parseCommentPayload, parseEmail, parseReplyPayload, toStoredShape, uploadedImage } from '../validate';
 import { incoming } from './fixtures';
 
 const member = (selector: string) => ({
@@ -86,6 +86,33 @@ describe('emails, pins and replies', () => {
     expect(parseReplyPayload({ reply: { id: 'rep_00000001', text: ' hi ', name: ' ', extra: 1 } })).toEqual({ ok: true, reply: { id: 'rep_00000001', text: 'hi', name: null } });
     for (const reply of [{ id: '../x', text: 'hi' }, { id: 'rep_00000001', text: '  ' }, { id: 'rep_00000001', text: 'x'.repeat(5001) }, null]) {
       expect(parseReplyPayload({ reply }).ok).toBe(false);
+    }
+  });
+});
+
+describe('uploadedImage', () => {
+  const chars = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
+  const be = (n: number) => [n >> 8, n & 255];
+  const le = (n: number) => [n & 255, n >> 8];
+  const riff = (...rest: number[]) => [...chars('RIFF'), 0, 0, 0, 0, ...chars('WEBP'), ...rest];
+  const app = [0xff, 0xe0, 0, 4, 0xff, 0xc0]; // a segment whose content looks like a frame header
+  const make: Record<string, (w: number, h: number) => number[]> = {
+    png: (w, h) => [0x89, ...chars('PNG'), 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, ...chars('IHDR'), 0, 0, ...be(w), 0, 0, ...be(h)],
+    jpg: (w, h) => [0xff, 0xd8, ...app, 0xff, 0xff, 0xc2, 0, 17, 8, ...be(h), ...be(w), 3, 0, 0, 0],
+    vp8: (w, h) => riff(...chars('VP8 '), ...Array<number>(7).fill(0), 0x9d, 0x01, 0x2a, ...le(w), ...le(h)),
+    vp8l: (w, h) => riff(...chars('VP8L'), 0, 0, 0, 0, 0x2f, ...le(((w - 1) | ((h - 1) << 14)) & 0xffff), ...le((((w - 1) | ((h - 1) << 14)) >>> 16) & 0xffff)),
+    vp8x: (w, h) => riff(...chars('VP8X'), ...Array<number>(8).fill(0), ...le(w - 1), 0, ...le(h - 1), 0),
+  };
+
+  it.each(Object.keys(make))('takes a %s up to the size limit, by its own header', (kind) => {
+    const ok = (w: number, h: number) => uploadedImage(Uint8Array.from(make[kind](w, h))) !== null;
+    expect([ok(1600, 900), ok(4096, 4096), ok(4097, 10), ok(10, 4097), ok(16000, 16000)]).toEqual([true, true, false, false, false]);
+  });
+
+  it('refuses an image that gives no size', () => {
+    const { png, jpg } = make;
+    for (const b of [png(0, 10), png(10, 10).slice(0, 16), [0xff, 0xd8, ...app, 0xff, 0xda, 0, 2], jpg(10, 10).slice(0, 9), [0xff, 0xd8, 0xff, 0xe0, 0, 0], riff(...chars('ANMF'), 0)]) {
+      expect(uploadedImage(Uint8Array.from(b))).toBeNull();
     }
   });
 });

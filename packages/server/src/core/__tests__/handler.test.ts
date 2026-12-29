@@ -200,6 +200,39 @@ describe('alerts', () => {
     expect(String(sent[1].body.text)).toContain('*1 new Grabby comment*');
   });
 
+  it('alerts once for each comment, even ones saved in the same millisecond', async () => {
+    const storage = new MemoryStorage();
+    const work: Promise<unknown>[] = [];
+    const handle = createHandler(config(), {
+      storage, log: () => {}, alertDelayMs: 0, waitUntil: (p) => { work.push(p); },
+      alerts: { webhook: 'https://hooks.example/grabby' },
+    });
+    const post = async () => {
+      const c = incoming();
+      await handle(req('POST', '/v1/comments', {
+        headers: { origin: SITE, 'x-grabby-key': PK, 'content-type': 'application/json' }, body: JSON.stringify({ comment: c }),
+      }), REMOTE);
+      while (work.length) await Promise.all(work.splice(0));
+      return c.id;
+    };
+    const alerted = () => sent.map((s) => (s.body.comments as Array<{ id: string }>).map((c) => c.id));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    try {
+      const ids = [await post(), await post(), await post()];
+      clock.mockReturnValue(1_800_000_000_001);
+      ids.push(await post());
+      expect(alerted()).toEqual(ids.map((id) => [id]));
+
+      // A collector updated from a version that kept only the time doesn't repeat its last alert.
+      await storage.setSetting('alerts.lastSentAt', '1800000000001');
+      clock.mockReturnValue(1_800_000_000_002);
+      ids.push(await post());
+      expect(alerted()).toEqual(ids.map((id) => [id]));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('never builds alert links from a forged Host header', async () => {
     const storage = new MemoryStorage();
     const work: Promise<unknown>[] = [];

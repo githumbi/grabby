@@ -1,6 +1,7 @@
-import { authorLabel, estimateTokens, formatExport, type GrabbyComment, type GrabbyReply } from '@githumbi/grabby/export';
+import { authorLabel, estimateTokens, formatExport, type GrabbyAttachment, type GrabbyComment, type GrabbyReply } from '@githumbi/grabby/export';
 import { publicRef } from '../core/crypto';
 import { replyBy } from '../core/reply-label';
+import { attachmentsOf } from '../core/storage';
 import { clear, h } from './dom';
 
 /*
@@ -30,6 +31,7 @@ let lastSignature = '';
 const drafts = new Map<string, { id: string; text: string }>();
 /** Public refs by session id, for comments with an unnamed reply. */
 const refs = new Map<string, string>();
+/** blob: URLs of screenshots by comment id, and of attached images by `a:` and their id. */
 const shotUrls = new Map<string, string>();
 
 function readHash(): void {
@@ -165,13 +167,14 @@ function thread(c: Comment): HTMLElement {
         h('span', { title: new Date(r.createdAt).toLocaleString() }, timeAgo(r.createdAt)),
       ),
       h('div', { class: 'reply-text' }, r.text),
+      attachments(r.attachments),
     )),
     h('div', { class: 'reply-box' }, box, send),
   );
 }
 
 async function remove(c: Comment): Promise<void> {
-  if (!confirm('Delete this comment and its screenshot? This cannot be undone.')) return;
+  if (!confirm('Delete this comment and its images? This cannot be undone.')) return;
   const res = await api(`/v1/comments/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
   if (!res.ok) return toast('Could not delete the comment');
   comments = comments.filter((x) => x.id !== c.id);
@@ -188,6 +191,36 @@ function lightbox(src: string, alt: string): void {
   box.focus();
 }
 
+/** Calls `show` with an image's blob: URL: fetched with the token, since the CSP allows only 'self' and blob:. */
+function loadImage(key: string, path: string, show: (url: string) => void, fail: () => void): void {
+  const cached = shotUrls.get(key);
+  if (cached) return show(cached);
+  api(path)
+    .then(async (res) => {
+      if (!res.ok) throw new Error(String(res.status));
+      const url = URL.createObjectURL(await res.blob());
+      shotUrls.set(key, url);
+      show(url);
+    })
+    .catch(fail);
+}
+
+/** Thumbnails of the images someone attached; each opens full size in a new tab. */
+function attachments(list?: GrabbyAttachment[]): HTMLElement | null {
+  if (!list?.length) return null;
+  return h('div', { class: 'images' }, ...list.map((a, i) => {
+    const alt = `Attached image ${i + 1} of ${list.length}`;
+    const link = h('a', { class: 'image', target: '_blank', rel: 'noopener' }, 'Loading…');
+    loadImage(`a:${a.id}`, `/v1/attachments/${encodeURIComponent(a.id)}`, (url) => {
+      clear(link);
+      link.setAttribute('href', url);
+      link.setAttribute('aria-label', `${alt}, open full size in a new tab`);
+      link.appendChild(h('img', { src: url, alt }));
+    }, () => { clear(link); link.appendChild(document.createTextNode('Image unavailable')); });
+    return link;
+  }));
+}
+
 function screenshot(c: Comment): HTMLElement {
   const holder = h('button', { class: 'shot', type: 'button', 'aria-label': 'Enlarge screenshot', disabled: !c.screenshot }, c.screenshot ? 'Loading…' : 'No screenshot');
   if (!c.screenshot) return holder;
@@ -197,19 +230,8 @@ function screenshot(c: Comment): HTMLElement {
     holder.appendChild(h('img', { src: url, alt, loading: 'lazy' }));
     holder.addEventListener('click', () => lightbox(url, alt));
   };
-  const cached = shotUrls.get(c.id);
-  if (cached) show(cached);
-  else {
-    // Fetched with the token, then shown from a blob: URL (CSP allows only 'self' and blob:).
-    api(`/v1/screenshots/${encodeURIComponent(c.id)}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(String(res.status));
-        const url = URL.createObjectURL(await res.blob());
-        shotUrls.set(c.id, url);
-        show(url);
-      })
-      .catch(() => { clear(holder); holder.appendChild(document.createTextNode('Screenshot unavailable')); });
-  }
+  loadImage(c.id, `/v1/screenshots/${encodeURIComponent(c.id)}`, show,
+    () => { clear(holder); holder.appendChild(document.createTextNode('Screenshot unavailable')); });
   return holder;
 }
 
@@ -220,6 +242,7 @@ function card(c: Comment): HTMLElement {
     screenshot(c),
     h('div', { class: 'body' },
       h('div', { class: 'text' }, c.comment),
+      attachments(c.attachments),
       h('div', { class: 'meta' },
         h('strong', null, authorLabel(c.author)),
         h('span', null, c.page.route || '/'),
@@ -318,7 +341,7 @@ async function load(): Promise<void> {
     const next = ((await listRes.json()) as { comments: Comment[] }).comments;
     await loadRefs(next);
     // Auto-refresh only redraws when something changed, so the page doesn't jump.
-    const signature = next.map((c) => `${c.id}:${c.status}:${c.updatedAt}:${c.screenshot ? 1 : 0}:${c.replies?.length ?? 0}`).join();
+    const signature = next.map((c) => `${c.id}:${c.status}:${c.updatedAt}:${c.screenshot ? 1 : 0}:${c.replies?.length ?? 0}:${attachmentsOf(c).length}`).join();
     if (signature === lastSignature && app.querySelector('main')) return;
     // Never redraw under someone typing a reply; the next refresh catches up.
     if (document.activeElement instanceof HTMLTextAreaElement) return;

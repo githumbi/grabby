@@ -1,6 +1,7 @@
 import { Z_INDEX_POPOVER } from '../constants';
 import { addStyles, hasStyles } from './root';
 import { h, paths, svgIcon } from './dom';
+import { IMAGES_CSS, type ImagePicker } from './images';
 
 const STYLE_ID = 'comment-card';
 /** The text field grows to this many pixels (six lines), then scrolls. */
@@ -59,6 +60,7 @@ const CSS = `
   .grabby-msg-soft { font: 11px/20px ${FONT}; color: var(--c-soft); }
   .grabby-msg-who .grabby-msg-soft { margin-left: 6px; }
   .grabby-msg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  ${IMAGES_CSS}
 `;
 
 /** A card for comments, with the shared styles in place. */
@@ -123,10 +125,13 @@ export function composer(opts: {
   value: string;
   avatar: HTMLElement | null;
   send?: { attr: string; busy?: boolean; run(): void };
+  /** Pasted images go here, and sending waits until they are ready. The caller places its `el`. */
+  images?: ImagePicker | null;
   onInput?(): void;
 }): Composer {
-  const { send } = opts;
-  const field = h('textarea', { rows: '1', placeholder: opts.placeholder, 'aria-label': opts.placeholder, oninput: () => { sync(); opts.onInput?.(); } });
+  const { send, images } = opts;
+  const field = h('textarea', { rows: '1', placeholder: opts.placeholder, 'aria-label': opts.placeholder, oninput: () => { sync(); opts.onInput?.(); }, onpaste: images?.paste });
+  if (images) images.onChange = (chose) => { sync(); opts.onInput?.(); if (chose) field.focus(); };
   field.value = opts.value;
   const button = send && h('button', {
     type: 'button', class: 'grabby-cp-send', title: 'Send', 'aria-label': 'Send', [send.attr]: '',
@@ -138,7 +143,7 @@ export function composer(opts: {
     const full = field.scrollHeight;
     if (full) field.style.height = `${Math.min(full, FIELD_MAX)}px`;
     field.style.overflowY = full > FIELD_MAX ? 'auto' : '';
-    if (button) button.disabled = !!send!.busy || !field.value.trim();
+    if (button) button.disabled = !!send!.busy || !!images?.busy() || !field.value.trim();
   }
   return { row: h('div', { class: 'grabby-cp-row' }, opts.avatar, field, button), field, sync };
 }

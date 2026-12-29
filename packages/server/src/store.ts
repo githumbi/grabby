@@ -3,11 +3,12 @@ import { writeFile, rename, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { GrabbyReply } from '@githumbi/grabby/export';
 import { applyFilter, computeStats, type Approval, type ListFilter, type StoredComment } from './core/types';
-import { mayUpdate } from './core/storage';
+import { attachmentRecord, attachmentSlot, attachmentsOf, mayUpdate, type ScreenshotMeta } from './core/storage';
 
 export type { ListFilter, StoredComment } from './core/types';
 
 const MAX_COMMENTS = 10_000;
+const EXT: Record<string, string> = { 'image/webp': 'webp', 'image/png': 'png', 'image/jpeg': 'jpg' };
 
 /**
  * A JSON file, rewritten atomically (temp file + rename) on every change and
@@ -18,6 +19,7 @@ const MAX_COMMENTS = 10_000;
 export class CommentStore {
   readonly dataDir: string;
   readonly shotsDir: string;
+  readonly attachmentsDir: string;
   private readonly file: string;
   private comments: StoredComment[] = [];
   private writing: Promise<void> = Promise.resolve();
@@ -25,8 +27,10 @@ export class CommentStore {
   constructor(dataDir: string) {
     this.dataDir = dataDir;
     this.shotsDir = path.join(dataDir, 'screenshots');
+    this.attachmentsDir = path.join(dataDir, 'attachments');
     this.file = path.join(dataDir, 'comments.json');
     mkdirSync(this.shotsDir, { recursive: true });
+    mkdirSync(this.attachmentsDir, { recursive: true });
     this.load();
   }
 
@@ -86,6 +90,10 @@ export class CommentStore {
       await this.persist();
       return 'updated';
     }
+    // Ids become screenshot file names, and on macOS and Windows "A.webp" is
+    // "a.webp": an id differing only in case could overwrite someone's image.
+    const name = comment.id.toLowerCase();
+    if (this.comments.some((c) => c.id.toLowerCase() === name)) return 'forbidden';
     this.comments.push(comment);
     this.trim();
     await this.persist();
@@ -99,7 +107,7 @@ export class CommentStore {
     const byAge = [...this.comments].sort((a, b) =>
       (a.status === b.status ? 0 : a.status === 'resolved' ? -1 : 1) || a.receivedAt - b.receivedAt);
     const drop = new Set(byAge.slice(0, excess).map((c) => c.id));
-    for (const c of this.comments) if (drop.has(c.id) && c.screenshotFile) void this.deleteShot(c.screenshotFile);
+    for (const c of this.comments) if (drop.has(c.id)) void this.deleteImages(c);
     this.comments = this.comments.filter((c) => !drop.has(c.id));
   }
 
@@ -145,7 +153,7 @@ export class CommentStore {
     const wanted = new Set(ids);
     const removed = this.comments.filter((c) => wanted.has(c.id));
     this.comments = this.comments.filter((c) => !wanted.has(c.id));
-    for (const c of removed) if (c.screenshotFile) await this.deleteShot(c.screenshotFile);
+    for (const c of removed) await this.deleteImages(c);
     if (removed.length) await this.persist();
     return removed.length;
   }
@@ -172,9 +180,65 @@ export class CommentStore {
     try { return await readFile(file); } catch { return null; }
   }
 
+  /** Always `${id}.${ext}` from a checked id and a type we identified; basename guards anyway. */
+  private attachmentPath(a: { id: string; type: string }): string {
+    return path.join(this.attachmentsDir, path.basename(`${a.id}.${EXT[a.type] ?? 'bin'}`));
+  }
+
+  async saveAttachment(commentId: string, aid: string, data: Buffer, meta: ScreenshotMeta, replyId?: string): Promise<StoredComment | 'full' | null> {
+    const c = this.get(commentId);
+    const slot = c && attachmentSlot(c, aid, replyId);
+    if (!c || !slot) return null;
+    if (slot === 'full') return slot;
+    const target = slot.reply < 0 ? c : c.replies![slot.reply];
+    const next = attachmentRecord(aid, meta);
+    if (slot.index < 0) {
+      // Ids become file names, and on macOS and Windows "A.webp" is "a.webp":
+      // an id that differs only in case would overwrite someone else's image.
+      const name = aid.toLowerCase();
+      if (this.comments.some((x) => attachmentsOf(x).some((a) => a.id.toLowerCase() === name))) return null;
+      // Recorded before the first await, so uploads at the same moment can't pass the limit.
+      (target.attachments ??= []).push(next);
+    }
+    const mine = () => target.attachments?.findIndex((a) => a.id === aid) ?? -1;
+    try {
+      await writeFile(this.attachmentPath(next), data, { mode: 0o600 });
+    } catch (err) {
+      if (slot.index < 0) target.attachments!.splice(mine(), 1);
+      throw err;
+    }
+    if (this.get(commentId) !== c) {
+      await this.deleteFile(this.attachmentPath(next)); // the comment was deleted meanwhile
+      return null;
+    }
+    const old = this.attachmentPath(target.attachments![mine()]);
+    target.attachments![mine()] = next;
+    if (old !== this.attachmentPath(next)) await this.deleteFile(old);
+    await this.persist();
+    return c;
+  }
+
+  async readAttachment(aid: string): Promise<{ commentId: string; data: Buffer } | null> {
+    for (const c of this.comments) {
+      const a = attachmentsOf(c).find((x) => x.id === aid);
+      if (!a) continue;
+      try { return { commentId: c.id, data: await readFile(this.attachmentPath(a)) }; } catch { return null; }
+    }
+    return null;
+  }
+
+  private async deleteImages(c: StoredComment): Promise<void> {
+    if (c.screenshotFile) await this.deleteShot(c.screenshotFile);
+    for (const a of attachmentsOf(c)) await this.deleteFile(this.attachmentPath(a));
+  }
+
+  private async deleteFile(file: string): Promise<void> {
+    try { await unlink(file); } catch { /* already gone */ }
+  }
+
   private async deleteShot(name: string): Promise<void> {
     // Names are always `${id}.${ext}` built by us; basename guards anyway.
-    try { await unlink(path.join(this.shotsDir, path.basename(name))); } catch { /* already gone */ }
+    await this.deleteFile(path.join(this.shotsDir, path.basename(name)));
   }
 
   stats(projectId?: string) {

@@ -3,7 +3,11 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { formatExport, type DetailLevel } from '@githumbi/grabby/export';
 import { LocalSource, type CommentSource } from './source';
+import { attachmentsOf } from './core/storage';
 import { SERVER_VERSION } from './http';
+
+/** Images one grabby_get_comment result carries, screenshot included. */
+const MAX_IMAGES = 6;
 
 /*
  * Comments are written by people using the site, so everything returned
@@ -40,7 +44,7 @@ const TOOLS = [
   },
   {
     name: 'grabby_get_comment',
-    description: 'Get one Grabby comment in full detail, including its screenshot when one was captured.',
+    description: 'Get one Grabby comment in full detail, including its screenshot when one was captured and the images people attached to it or its replies (6 images at most).',
     inputSchema: {
       type: 'object' as const,
       properties: { id: { type: 'string', description: 'Comment id from grabby_list_comments' } },
@@ -111,8 +115,12 @@ export async function callTool(source: CommentSource, name: string, input?: Reco
         const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
           { type: 'text', text: fenced(formatExport([c], 'detailed', { showIds: true })) },
         ];
-        const shot = c.screenshot ? await source.screenshot(id) : null;
-        if (shot) content.push({ type: 'image', data: shot.data.toString('base64'), mimeType: shot.type });
+        const images = [...(c.screenshot ? [() => source.screenshot(id)] : []), ...attachmentsOf(c).map((a) => () => source.attachment(a.id))];
+        for (const load of images.slice(0, MAX_IMAGES)) {
+          const image = await load();
+          if (image) content.push({ type: 'image', data: image.data.toString('base64'), mimeType: image.type });
+        }
+        if (images.length > MAX_IMAGES) content.push({ type: 'text', text: `${images.length - MAX_IMAGES} more attached image(s) not shown.` });
         return { content };
       }
       case 'grabby_resolve':

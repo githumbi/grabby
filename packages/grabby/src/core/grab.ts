@@ -2,6 +2,7 @@ import type {
   AreaBox,
   GrabbyOptions,
   GrabbyAPI,
+  GrabbyAttachment,
   GrabbyComment,
   GrabbyReply,
   Plugin,
@@ -20,7 +21,7 @@ import { createPluginRegistry } from './plugins/plugin-registry';
 import { createWebhookPlugin } from './plugins/webhook-plugin';
 import { createThemeManager } from './toolbar/theme-manager';
 import { createToolbarRenderer } from './toolbar/toolbar-renderer';
-import { createCommentsPanel } from './toolbar/comments-panel';
+import { createCommentsPanel, isOpen } from './toolbar/comments-panel';
 import { createCommentPopover } from './toolbar/comment-popover';
 import { createCopySheet, type CopyMode } from './toolbar/copy-sheet';
 import { createCoachMark } from './toolbar/coach-mark';
@@ -42,6 +43,7 @@ import { isUiNode, eventTarget, isEditableElement, disposeUiRoot, setStyleNonce 
 import { loadHistory, saveHistory, clearPersistedHistory, flushPendingWrite } from './storage/history-persistence';
 import { putScreenshot, deleteScreenshots } from './storage/screenshot-store';
 import { captureTarget, captureMember } from './capture/capture';
+import type { PreparedImage } from './capture/image';
 import { captureScreenshot, disposeScreenshotSandbox, type Screenshot } from './capture/screenshot';
 import { authorLabel, formatExport } from './capture/export';
 import { sanitizeRoute } from './capture/redact';
@@ -133,6 +135,13 @@ function createDormantApi(options: Partial<GrabbyOptions>): GrabbyAPI {
   return api;
 }
 
+/** A comment without the given attachments, on itself and its replies. */
+function withoutImages(c: GrabbyComment, ids: string[]): GrabbyComment {
+  const strip = <T extends { attachments?: GrabbyAttachment[] }>(from: T): T =>
+    (from.attachments ? { ...from, attachments: from.attachments.filter((a) => !ids.includes(a.id)) } : from);
+  return { ...strip(c), ...(c.replies ? { replies: c.replies.map(strip) } : {}) };
+}
+
 /** Delivers comments queued on an earlier visit, without any UI. */
 function flushLeftovers(options: Partial<GrabbyOptions>): Outbox | null {
   try {
@@ -148,6 +157,10 @@ function flushLeftovers(options: Partial<GrabbyOptions>): Outbox | null {
     getScreenshot,
     onState(id, state) {
       comments = comments.map((c) => (c.id === id ? { ...c, sync: state } : c));
+      saveHistory(comments);
+    },
+    onImageFailed(id, image) {
+      comments = comments.map((c) => (c.id === id ? withoutImages(c, [image]) : c));
       saveHistory(comments);
     },
   });
@@ -248,6 +261,12 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
   let openTimer: ReturnType<typeof setTimeout> | null = null;
   /** The collector answered /v1/threads; older collectors don't, and nothing changes for them. */
   let threadsOn = false;
+  /** The collector takes images on comments and replies. */
+  let imagesOn = false;
+  /** Images attached on this page that the collector doesn't list yet, by attachment id. */
+  const localImages = new Map<string, Blob>();
+  /** Replies whose images are on their way right now. */
+  let replyUploads = 0;
   /** Other people's comments, for the team or on a site with shared comments. They stay in memory. */
   let remote: GrabbyComment[] = [];
   /** Reviewers see everyone's comments here; undefined when the collector is too old to say (or take an approval). */
@@ -386,18 +405,80 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     markers.refresh();
   }
 
-  const threadSig = (c: GrabbyComment) => JSON.stringify([c.status, c.approved, c.replies ?? []]);
+  const threadSig = (c: GrabbyComment) => JSON.stringify([c.status, c.approved, c.attachments ?? [], c.replies ?? []]);
 
   /** A local comment with the collector's status, approval and replies. */
   function withThread(local: GrabbyComment, server: GrabbyComment): GrabbyComment {
-    const { replies: _old, approved: _was, ...rest } = local;
-    void _old; void _was;
-    return { ...rest, status: server.status, ...collectorFields(server) };
+    const { replies: _old, approved: _was, attachments: _had, ...rest } = local;
+    void _old; void _was; void _had;
+    return { ...rest, status: server.status, ...collectorFields(withPendingImages(server, local)) };
+  }
+
+  /**
+   * The collector's comment plus the images in `local` that are still on their
+   * way to it. The ones that have arrived give up their local copy. A reply's
+   * images aren't queued, so after a reload the unsent ones are gone.
+   */
+  function withPendingImages(server: GrabbyComment, local: GrabbyComment): GrabbyComment {
+    const join = <T extends { attachments?: GrabbyAttachment[] }>(to: T, from: T | undefined, reply: boolean): T => {
+      const listed = to.attachments ?? [];
+      const mine = (from?.attachments ?? []).filter((a) => a.localId);
+      dropImages(mine.filter((a) => listed.some((x) => x.id === a.id && !x.localId)).map((a) => a.id));
+      const pending = mine.filter((a) => !listed.some((x) => x.id === a.id) && (!reply || localImages.has(a.id)));
+      return pending.length ? { ...to, attachments: [...listed, ...pending] } : to;
+    };
+    return {
+      ...join(server, local, false),
+      ...(server.replies ? { replies: server.replies.map((r) => join(r, local.replies?.find((x) => x.id === r.id), true)) } : {}),
+    };
+  }
+
+  // --- Attached images ---
+  /** Keeps an image here until the collector lists it. */
+  function keepImage({ blob, width, height }: PreparedImage): GrabbyAttachment {
+    const id = randomId();
+    localImages.set(id, blob);
+    return { id, type: blob.type, width, height, localId: id };
+  }
+
+  function dropImages(ids: string[]): void {
+    for (const id of ids) localImages.delete(id);
+    void deleteScreenshots(ids);
+  }
+
+  const localImage = async (id: string) => localImages.get(id) ?? await getScreenshot(id);
+
+  async function loadImage({ id }: GrabbyAttachment): Promise<Blob | null> {
+    return await localImage(id) ?? await threads?.getImage(id) ?? null;
+  }
+
+  function imagesFailed(ids: string[]): void {
+    dropImages(ids);
+    remote = remote.map((c) => withoutImages(c, ids));
+    setComments(comments().map((c) => withoutImages(c, ids)));
+    showToast('The image couldn\'t be sent');
+  }
+
+  async function sendReplyImages(commentId: string, replyId: string, images: GrabbyAttachment[]): Promise<void> {
+    replyUploads++;
+    const failed: string[] = [];
+    // One at a time, so they keep their order.
+    for (const a of images) {
+      if (!await threads!.putReplyImage(commentId, replyId, a, localImages.get(a.id)!)) failed.push(a.id);
+    }
+    replyUploads--;
+    if (disposed) return;
+    if (failed.length) imagesFailed(failed);
+    loadThreads();
   }
 
   /** What only the collector writes. */
-  function collectorFields(c: GrabbyComment): Pick<GrabbyComment, 'replies' | 'approved'> {
-    return { ...(c.replies?.length ? { replies: c.replies } : {}), ...(c.approved ? { approved: c.approved } : {}) };
+  function collectorFields(c: GrabbyComment): Pick<GrabbyComment, 'attachments' | 'replies' | 'approved'> {
+    return {
+      ...(c.attachments?.length ? { attachments: c.attachments } : {}),
+      ...(c.replies?.length ? { replies: c.replies } : {}),
+      ...(c.approved ? { approved: c.approved } : {}),
+    };
   }
 
   /** A comment as the collector holds it, turned into one this browser can keep. */
@@ -424,6 +505,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     threadsOn = true;
     shared = list.shared;
     myRefs = list.me ?? [];
+    imagesOn = list.attachments === true;
     if (list.comments.length) coachMark.dismiss();
     const sessions = new Set(allSessionIds());
     const byId = new Map(list.comments.map((c) => [c.id, c]));
@@ -435,9 +517,10 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     for (const c of comments()) {
       const server = byId.get(c.id);
       if (server) {
-        if (threadSig(c) !== threadSig(server)) {
+        const merged = withThread(c, server);
+        if (threadSig(c) !== threadSig(merged)) {
           changed = true;
-          kept.push(withThread(c, server));
+          kept.push(merged);
         } else kept.push(c);
         continue;
       }
@@ -467,7 +550,10 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     }
 
     // Their own that aren't in `have` are being deleted.
-    const others = seesEveryone() ? list.comments.filter((c) => !have.has(c.id) && !sessions.has(c.author.sessionId)).map((c) => fromServer(c, false)) : [];
+    const others = seesEveryone() ? list.comments.filter((c) => !have.has(c.id) && !sessions.has(c.author.sessionId)).map((c) => {
+      const known = remote.find((x) => x.id === c.id);
+      return fromServer(known ? withPendingImages(c, known) : c, false);
+    }) : [];
     const othersChanged = others.length !== remote.length || others.some((c, i) => c.id !== remote[i].id || threadSig(c) !== threadSig(remote[i]) || c.comment !== remote[i].comment);
     remote = others;
 
@@ -527,6 +613,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       team,
       // A comment still on its way has nothing on the collector to reply to yet.
       canReply: threadsOn && (c.sync === undefined || c.sync === 'sent'),
+      canAttach: imagesOn,
       // On their own comment a reviewer's reply carries the comment's name.
       askName: (team || (identityMode === 'ask' && !mine)) && !identifiedUser && !identity?.name,
       canApprove: shared !== undefined,
@@ -653,7 +740,8 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
   /** Something the reviewer would lose, or that hasn't reached the team yet. */
   function hasUnsentWork(): boolean {
-    return commentPopover.hasDraft() || threadPopover.hasDraft() || (!!outbox && comments().some((c) => c.sync === 'pending'));
+    return commentPopover.hasDraft() || threadPopover.hasDraft() || (!!outbox && (replyUploads > 0 || comments().some((c) => c.sync === 'pending'
+      || (c.attachments?.some((a) => a.localId) && outbox!.isQueued(c.id)))));
   }
 
   function exportText(list: GrabbyComment[], lvl: DetailLevel): string {
@@ -704,10 +792,12 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     pin?: { x: number; y: number };
     members?: Element[] | null;
     area?: AreaBox | null;
+    images?: PreparedImage[];
   }
 
   function saveComment(element: Element, text: string, shot: Promise<Screenshot | null> | null, extras: SaveExtras = {}): GrabbyComment {
     const { pin, members, area } = extras;
+    const images = extras.images?.map(keepImage);
     const deps = { componentResolver, sourceResolver, cleanClasses };
     const now = Date.now();
     const comment: GrabbyComment = {
@@ -729,7 +819,10 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       ...(pin ? { pin } : {}),
       ...(members?.length ? { members: members.map((el) => captureMember(el, deps)) } : {}),
       ...(area ? { area } : {}),
+      ...(images?.length ? { attachments: images } : {}),
     };
+    // Also on disk, so they still go out on the next visit.
+    for (const a of images ?? []) void putScreenshot(a.id, localImages.get(a.id)!);
     commentedElements.set(comment.id, element);
     if (members?.length) commentedMembers.set(comment.id, members);
 
@@ -801,11 +894,11 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     const hadQueued = new Set(withdrawn.filter((c) => outbox!.isQueued(c.id)).map((c) => c.id));
     for (const c of withdrawn) outbox!.remove(c.id, c.author.sessionId, message ? UNDO_MS + 500 : 0);
 
-    const shotIds = removed.flatMap((c) => (c.screenshot?.localId ? [c.screenshot.localId] : []));
+    const shotIds = removed.flatMap((c) => [c.screenshot, ...(c.attachments ?? [])].flatMap((i) => i?.localId ?? []));
     const key = randomId();
     pendingShotDeletes.set(key, setTimeout(() => {
       pendingShotDeletes.delete(key);
-      void deleteScreenshots(shotIds);
+      dropImages(shotIds);
     }, UNDO_MS + 500));
 
     if (!message) return;
@@ -926,6 +1019,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       mode: 'new',
       askIdentity: shouldAskIdentity(),
       writer: authorNow().name,
+      canAttach: imagesOn,
       heading,
     });
   }
@@ -960,7 +1054,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       showSelectFeedback(element);
       // Keep the highlight on this element while the comment is written.
       picker.hold(element);
-      commentPopover.show({ anchor: element, mode: 'new', askIdentity: shouldAskIdentity(), writer: authorNow().name });
+      commentPopover.show({ anchor: element, mode: 'new', askIdentity: shouldAskIdentity(), writer: authorNow().name, canAttach: imagesOn });
     },
     onSelectGroup(elements, point) {
       selectedMembers = elements;
@@ -1093,7 +1187,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
     onRetry: retryFailed,
   }, live
-    ? { label: 'Comment', dismissLabel: 'Hide toolbar', expandLabel: 'Leave feedback', hideEnable: true, review: !!merged.server, unread: () => allComments().filter(isUnread).length }
+    ? { label: 'Comment', dismissLabel: 'Hide toolbar', expandLabel: 'Leave feedback', hideEnable: true, review: !!merged.server, count: () => allComments().filter(isOpen).length, unread: () => allComments().filter(isUnread).length }
     : { dismissLabel: 'Hide toolbar', expandLabel: 'Open Grabby toolbar' });
 
   /** Queues the comments that couldn't be sent again, and sends everything waiting now. */
@@ -1186,7 +1280,6 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
     identityLabel,
     threads: () => threadsOn,
     team: () => threadsOn && myRole() === 'team',
-    everyone: seesEveryone,
     isUnread,
     replyLabel,
     isMine: isOwn,
@@ -1205,15 +1298,21 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
 
   // --- Thread under a comment (live) ---
   const threadPopover = createThreadPopover({
-    async onReply(comment, text, name) {
+    loadImage,
+    async onReply(comment, text, name, images) {
       if (!threads) return false;
       if (name) saveIdentity({ name, anonymous: false });
-      const updated = await threads.reply(comment.id, { id: randomId(), text, name: myName() });
+      const replyId = randomId();
+      const updated = await threads.reply(comment.id, { id: replyId, text, name: myName() });
       if (!updated) {
         showToast('Your reply couldn\'t be sent. Please try again.');
         return false;
       }
-      applyOne(updated);
+      const attachments = images.map(keepImage);
+      applyOne(attachments.length
+        ? { ...updated, replies: updated.replies?.map((r) => (r.id === replyId ? { ...r, attachments } : r)) }
+        : updated);
+      if (attachments.length) void sendReplyImages(comment.id, replyId, attachments);
       showToast('Reply sent');
       return true;
     },
@@ -1271,7 +1370,7 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       if (identity) saveIdentity({ name: identity.name, anonymous: !identity.name });
       if (ctx.mode === 'new') {
         const element = selectedElement;
-        const extras = { pin: selectedPin, members: selectedMembers, area: selectedArea };
+        const extras = { pin: selectedPin, members: selectedMembers, area: selectedArea, images: ctx.images };
         const shot = pendingShot;
         clearSelection();
         if (element) saveComment(element, value, shot, extras);
@@ -1555,8 +1654,9 @@ export function createGrabInstance(options?: Partial<GrabbyOptions>): GrabbyAPI 
       server: merged.server,
       projectKey: merged.projectKey,
       getComment: (id) => comments().find((c) => c.id === id),
-      getScreenshot,
+      getScreenshot: localImage,
       onState: (id, state) => setSync(id, state),
+      onImageFailed: (id, image) => { if (comments().some((c) => c.id === id)) imagesFailed([image]); },
     });
   }
 

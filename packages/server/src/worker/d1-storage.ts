@@ -1,6 +1,6 @@
 import type { GrabbyReply } from '@githumbi/grabby/export';
 import { applyFilter, computeStats, type Approval, type ListFilter, type StoredComment } from '../core/types';
-import { mayUpdate, type ScreenshotMeta, type Storage } from '../core/storage';
+import { MAX_ATTACHMENTS, attachmentRecord, attachmentSlot, mayUpdate, type ScreenshotMeta, type Storage } from '../core/storage';
 import type { D1Database, D1PreparedStatement } from './d1';
 
 const SCHEMA = [
@@ -16,6 +16,8 @@ const SCHEMA = [
   )`,
   'CREATE INDEX IF NOT EXISTS comments_by_status ON comments (project_id, status, created_at)',
   'CREATE TABLE IF NOT EXISTS screenshots (id TEXT PRIMARY KEY, data BLOB NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS attachments (id TEXT PRIMARY KEY, comment_id TEXT NOT NULL, data BLOB NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS attachments_by_comment ON attachments (comment_id)',
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
 ];
 
@@ -173,6 +175,7 @@ export class D1Storage implements Storage {
       const [removed] = await this.db.batch([
         this.db.prepare(`DELETE FROM comments WHERE id IN (${marks})`).bind(...part),
         this.db.prepare(`DELETE FROM screenshots WHERE id IN (${marks})`).bind(...part),
+        this.db.prepare(`DELETE FROM attachments WHERE comment_id IN (${marks})`).bind(...part),
       ]);
       n += changes(removed);
     }
@@ -198,6 +201,43 @@ export class D1Storage implements Storage {
   async getScreenshot(id: string) {
     const row = await (await this.q('SELECT data FROM screenshots WHERE id = ?', id)).first<{ data: unknown }>();
     return row ? toBytes(row.data) : null;
+  }
+
+  /**
+   * The slot comes from a copy read earlier, so each statement checks it still
+   * holds; if not, one more look decides. A batch is one transaction, so an
+   * image and its record on the comment always come and go together.
+   */
+  async putAttachment(commentId: string, aid: string, data: Uint8Array, meta: ScreenshotMeta, replyId?: string) {
+    const record = JSON.stringify(attachmentRecord(aid, meta));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const comment = await this.get(commentId);
+      const slot = comment && attachmentSlot(comment, aid, replyId);
+      if (!slot || slot === 'full') return slot || null;
+      // Paths hold only numbers from the slot. Replies and attachments are never taken out singly, so they don't shift.
+      const list = `$${slot.reply < 0 ? '' : `.replies[${slot.reply}]`}.attachments`;
+      const [recorded] = await this.db.batch(slot.index < 0 ? [
+        this.db.prepare(`UPDATE comments
+          SET data = json_set(data, '${list}', json_insert(COALESCE(json_extract(data, '${list}'), '[]'), '$[#]', json(?)))
+          WHERE id = ? AND COALESCE(json_array_length(data, '${list}'), 0) < ${MAX_ATTACHMENTS}
+            AND NOT EXISTS (SELECT 1 FROM attachments WHERE id = ?)`).bind(record, commentId, aid),
+        this.db.prepare(`INSERT INTO attachments (id, comment_id, data)
+          SELECT ?, id, ? FROM comments WHERE id = ? AND json_extract(data, '${list}[#-1].id') = ?
+          ON CONFLICT (id) DO NOTHING`).bind(aid, data, commentId, aid),
+      ] : [
+        this.db.prepare(`UPDATE comments SET data = json_set(data, '${list}[${slot.index}]', json(?))
+          WHERE id = ? AND json_extract(data, '${list}[${slot.index}].id') = ?`).bind(record, commentId, aid),
+        this.db.prepare('UPDATE attachments SET data = ? WHERE id = ? AND comment_id = ?').bind(data, aid, commentId),
+      ]);
+      if (changes(recorded)) return (await this.get(commentId)) ?? null;
+    }
+    return null;
+  }
+
+  async getAttachment(aid: string) {
+    const row = await (await this.q('SELECT comment_id, data FROM attachments WHERE id = ?', aid)).first<{ comment_id: string; data: unknown }>();
+    const data = row && toBytes(row.data);
+    return data ? { commentId: row.comment_id, data } : null;
   }
 
   async getSetting(key: string) {

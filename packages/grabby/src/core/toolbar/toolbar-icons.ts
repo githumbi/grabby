@@ -44,6 +44,10 @@ export const ICON_EDIT: IconSpec = {
   shapes: paths('M10.5 2.5l3 3L6 13H3v-3z', 'M9 4l3 3'),
 };
 
+export const ICON_IMAGE: IconSpec = {
+  shapes: paths('M2.5 3h11v10h-11z', 'M3 11.5l3.2-3.5 2.6 2.8 1.6-1.6 2.9 2.8', 'M10.5 6h.01'),
+};
+
 export const ICON_DELETE: IconSpec = {
   size: 14,
   shapes: paths('M2.5 4h11M6 4V2.5h4V4M4 4l.6 9.5h6.8L12 4M6.7 7v3.5M9.3 7v3.5'),

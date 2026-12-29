@@ -4,9 +4,9 @@ import { publicRef, randomToken, safeEqual, sha256Hex } from './crypto';
 import { isHttpsUrl, isSlackWebhook, scheduleAlert, sendAlerts, sendReplyAlerts, type AlertEmail, type AlertTargets } from './alerts';
 import { API_HEADERS, LOOPBACK_HOST, RateLimiter, forLog, isLoopbackOrigin, json, readJson, readLimited, text } from './http-util';
 import { teamReplyEmail, type EmailSender } from './email';
-import type { Storage } from './storage';
+import { MAX_ATTACHMENTS, type Storage } from './storage';
 import type { ListFilter, StoredComment } from './types';
-import { ID, MAX_REPLIES, cleanName, parseApprovalPayload, parseCommentPayload, parseEmail, parseReplyPayload, sniffImage, toStoredShape } from './validate';
+import { ID, MAX_IMAGE_SIDE, MAX_REPLIES, cleanName, parseApprovalPayload, parseCommentPayload, parseEmail, parseReplyPayload, sniffImage, toStoredShape, uploadedImage } from './validate';
 import { SERVER_VERSION } from './version';
 
 const MAX_JSON_BYTES = 64 * 1024;
@@ -82,6 +82,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
   const writeLimit = new RateLimiter(60);
   const sessionLimit = new RateLimiter(30);
   const shotLimit = new RateLimiter(20);
+  const attachLimit = new RateLimiter(20);
   const readLimit = new RateLimiter(240);
   const fallbackWaitUntil = deps.waitUntil ?? ((work: Promise<unknown>) => { work.catch(() => {}); });
 
@@ -274,11 +275,76 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
     }
     const raw = await readLimited(ctx.req, maxImageBytes);
     if (raw === 'too-large') return json(413, { error: `Screenshot too large (${(maxImageBytes / 1024 / 1024).toFixed(1)} MB max)` });
-    const image = sniffImage(raw);
-    if (!image) return json(415, { error: 'Screenshots must be WebP, PNG or JPEG' });
-    const dim = (v: string | null) => Math.max(0, Math.min(10_000, Number.parseInt(v ?? '0', 10) || 0));
-    await storage.putScreenshot(comment.id, raw, { ...image, width: dim(ctx.url.searchParams.get('w')), height: dim(ctx.url.searchParams.get('h')) });
+    const image = uploadedImage(raw);
+    if (!image) return json(415, { error: `Screenshots must be WebP, PNG or JPEG, at most ${MAX_IMAGE_SIDE} pixels a side` });
+    await storage.putScreenshot(comment.id, raw, { ...image, ...dimensions(ctx.url) });
     return json(200, { ok: true });
+  }
+
+  /** The size a browser says its image has: a display hint, so only bounded. */
+  function dimensions(url: URL): { width: number; height: number } {
+    const dim = (v: string | null) => Math.max(0, Math.min(10_000, Number.parseInt(v ?? '0', 10) || 0));
+    return { width: dim(url.searchParams.get('w')), height: dim(url.searchParams.get('h')) };
+  }
+
+  /**
+   * Whether this caller wrote the comment (no `replyId`) or that reply. A
+   * reply stores only its author's public ref, so it is compared with refs
+   * worked out here from the caller's real sessions.
+   */
+  async function mayAttach(who: ThreadRole, c: StoredComment, replyId: string | null): Promise<boolean> {
+    if (replyId === null) return who.role === 'reviewer' && c.projectId === who.project && owns(who, c);
+    const author = c.replies?.find((r) => r.id === replyId)?.author;
+    if (!author || author.role !== who.role) return false;
+    if (who.role === 'team') return true;
+    const { ref } = author;
+    return reaches(who, c) && ref !== undefined && (await Promise.all(who.sessions.map(publicRef))).some((r) => safeEqual(r, ref));
+  }
+
+  /** An image on a comment or reply, from whoever wrote it. Anything else looks like a missing comment. */
+  async function putAttachment(ctx: RouteContext): Promise<Response> {
+    if (!attachLimit.allow(ctx.peer.ip)) return json(429, { error: 'Too many requests' });
+    const who = await authorizeThread(ctx);
+    if ('error' in who) return json(who.status, { error: who.error });
+    const { id, aid } = ctx.params;
+    if (!ID.test(aid)) return json(400, { error: 'Invalid attachment id' });
+    const replyId = ctx.url.searchParams.get('reply');
+    if (who.role === 'team' && replyId === null) return json(400, { error: 'The team attaches images to its replies: add ?reply=<id>' });
+    const comment = await storage.get(id);
+    if (!comment || !(await mayAttach(who, comment, replyId))) return json(404, { error: 'No such comment' });
+
+    const raw = await readLimited(ctx.req, maxImageBytes);
+    if (raw === 'too-large') return json(413, { error: `Image too large (${(maxImageBytes / 1024 / 1024).toFixed(1)} MB max)` });
+    const image = uploadedImage(raw);
+    if (!image) return json(415, { error: `Images must be WebP, PNG or JPEG, at most ${MAX_IMAGE_SIDE} pixels a side` });
+    const saved = await storage.putAttachment(id, aid, raw, { ...image, ...dimensions(ctx.url) }, replyId ?? undefined);
+    if (saved === 'full') return json(409, { error: `At most ${MAX_ATTACHMENTS} images` });
+    return saved ? json(200, { ok: true }) : json(404, { error: 'No such comment' });
+  }
+
+  /** For the team, and reviewers who may see the comment the image belongs to. */
+  async function getAttachment(ctx: RouteContext): Promise<Response> {
+    if (!readLimit.allow(ctx.peer.ip)) return json(429, { error: 'Too many requests' });
+    const who = await authorizeThread(ctx);
+    if ('error' in who) return json(who.status, { error: who.error });
+    const found = await storage.getAttachment(ctx.params.aid);
+    const comment = found && who.role === 'reviewer' ? await storage.get(found.commentId) : null;
+    if (!found || (who.role === 'reviewer' && (!comment || !reaches(who, comment)))) return json(404, { error: 'No such image' });
+    // A cached copy is only for the caller it was sent to.
+    return imageResponse(found.data, { Vary: 'Origin, Authorization, X-Grabby-Key, X-Grabby-Session' });
+  }
+
+  /** The type comes from the bytes, never from what was claimed at upload. */
+  function imageResponse(data: Uint8Array, headers: Record<string, string> = {}): Response {
+    return new Response(data, {
+      status: 200,
+      headers: {
+        'Content-Type': sniffImage(data)?.type ?? 'application/octet-stream',
+        'Cache-Control': 'private, max-age=3600',
+        'Content-Disposition': 'inline',
+        ...headers,
+      },
+    });
   }
 
   /**
@@ -309,7 +375,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
       const shared = Boolean(config.sharedThreads);
       const list = await storage.list({ status: 'all', projectId: who.project, ...(shared ? {} : { sessionIds: who.sessions }), limit: MAX_THREADS });
       return json(200, {
-        role: 'reviewer', shared,
+        role: 'reviewer', shared, attachments: true,
         me: await Promise.all(who.sessions.map(publicRef)),
         comments: await Promise.all(list.map((c) => reviewerView(c, who))),
       }, noStore);
@@ -318,7 +384,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
     const project = projectForKey(key);
     if (key && !project && config.public) return json(401, { error: 'Unknown project key' });
     const all = await storage.list({ status: 'all', projectId: project?.id ?? (key ? LOCAL_PROJECT : undefined), limit: MAX_THREADS });
-    return json(200, { role: 'team', comments: all.map(publicView) }, noStore);
+    return json(200, { role: 'team', attachments: true, comments: all.map(publicView) }, noStore);
   }
 
   async function postReply(ctx: RouteContext): Promise<Response> {
@@ -424,6 +490,8 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
   route('POST', '/v1/comments', postComment);
   route('POST', '/grab', postComment);
   route('PUT', '/v1/comments/:id/screenshot', putScreenshot);
+  route('PUT', '/v1/comments/:id/attachments/:aid', putAttachment);
+  route('GET', '/v1/attachments/:aid', getAttachment);
   route('GET', '/v1/threads', getThreads);
   route('POST', '/v1/comments/:id/replies', postReply);
   route('POST', '/v1/comments/:id/approval', postApproval);
@@ -464,15 +532,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
   }));
   route('GET', '/v1/screenshots/:id', readRoute(async (ctx) => {
     const data = await storage.getScreenshot(ctx.params.id);
-    if (!data) return json(404, { error: 'No screenshot' });
-    return new Response(data, {
-      status: 200,
-      headers: {
-        'Content-Type': sniffImage(data)?.type ?? 'application/octet-stream',
-        'Cache-Control': 'private, max-age=3600',
-        'Content-Disposition': 'inline',
-      },
-    });
+    return data ? imageResponse(data) : json(404, { error: 'No screenshot' });
   }));
   route('GET', '/v1/export', readRoute(async (ctx) => {
     const level = (['compact', 'standard', 'detailed'] as const).find((l) => l === ctx.url.searchParams.get('level')) ?? 'standard';

@@ -69,6 +69,42 @@ describe('outbox', () => {
     outbox.dispose();
   });
 
+  describe('attached images', () => {
+    const image = (id: string, localId?: string) => ({ id, type: 'image/webp', width: 8, height: 4, ...(localId ? { localId } : {}) });
+    const url = (id: string, aid: string) => `PUT https://feedback.test/v1/comments/${id}/attachments/${aid}?w=8&h=4`;
+
+    it('go after the comment, which never lists them itself', async () => {
+      const c = makeComment({ attachments: [image('a1', 'a1'), image('a2', 'a2'), image('a3')] });
+      const { outbox } = setup(c);
+      outbox.send(c.id);
+      await flush(); await flush();
+      expect(calls.map((x) => `${x.method} ${x.url}`)).toEqual(['POST https://feedback.test/v1/comments', url(c.id, 'a1'), url(c.id, 'a2')]);
+      expect(calls[1].headers).toMatchObject({ 'X-Grabby-Session': c.author.sessionId, 'Content-Type': 'image/webp' });
+      const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]!.body));
+      expect(body.comment).not.toHaveProperty('attachments');
+      outbox.dispose();
+    });
+
+    it('are retried, on the next visit too, and reported once refused', async () => {
+      const c = makeComment({ attachments: [image('a1', 'a1')] });
+      respond = (u) => (u.includes('/attachments/') ? 503 : 201);
+      const { outbox } = setup(c);
+      outbox.send(c.id);
+      await flush(); await flush();
+      expect(outbox.isQueued(c.id)).toBe(true);
+      outbox.dispose();
+      respond = () => 409;
+      const failed = vi.fn();
+      const next = createOutbox({
+        server: 'https://feedback.test', getComment: () => c, getScreenshot: async () => new Blob(['x']), onState: () => {}, onImageFailed: failed,
+      });
+      await new Promise((r) => setTimeout(r, 600));
+      expect(failed.mock.calls).toEqual([[c.id, 'a1']]);
+      expect(next.isQueued(c.id)).toBe(false);
+      next.dispose();
+    });
+  });
+
   it('keeps retrying server errors, persists the queue, and gives up on a 4xx', async () => {
     const c = makeComment();
     respond = () => 503;

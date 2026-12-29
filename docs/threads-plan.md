@@ -210,3 +210,45 @@ A **public ref** is `'pub_' + first 16 hex chars of sha256(sessionId)`. It names
 - **Toolbar badge.** The comments button's badge shows the number of unread threads when there are any (red), otherwise the count as now.
 - **Export.** "client approved" line in standard and detailed, " (client approved)" in compact.
 - **Budget.** Removing the email UI frees room. If it still cannot fit, the script budget in `scripts/check-size.mjs` may go up to 58 KB (59392 B), no further; say so in the report.
+
+## Round 6 (29 Dec): three tabs, the right count, image attachments
+
+Asked for by Joseph after the 0.7.0 release. Target: 0.8.0.
+
+### Shared types (done before the agents start, `packages/grabby/src/core/types.ts`)
+
+```ts
+interface GrabbyAttachment { id: string; type: string; width: number; height: number; localId?: string }
+GrabbyComment.attachments?: GrabbyAttachment[]   // images the author attached; recorded by the collector on upload
+GrabbyReply.attachments?: GrabbyAttachment[]
+```
+
+`localId` is browser-only (the image's key in this browser's IndexedDB until it is uploaded) and never sent.
+
+### R7. Collector (packages/server)
+
+- **Upload.** `PUT /v1/comments/:id/attachments/:aid?w=&h=[&reply=<replyId>]`, body = the image bytes. `:aid` matches the comment id pattern.
+  - Reviewer (project key, allowed origin, `X-Grabby-Session`): to a comment only when one of their sessions wrote it; to a reply only when the reply's `author.ref` is the public ref of one of their sessions. Anything else: 404, the same as a missing comment.
+  - Team (bearer token): only to a team reply (`reply` required).
+  - The image is identified by its bytes (`sniffImage`: WebP, PNG, JPEG only), at most `maxImageBytes`, at most 3 per comment and 3 per reply (409 beyond). The same `:aid` again from its owner replaces the bytes. Rate-limited like screenshots.
+  - On success the collector records `{ id, type, width, height }` in the comment's (or reply's) `attachments` and answers `{ ok: true }`.
+- **Read.** `GET /v1/attachments/:aid`: the team, or a reviewer who may see the comment it belongs to (their own, or any in their project when shared comments are on). Bytes with the sniffed type, `Cache-Control: private, max-age=3600`, `Content-Disposition: inline`, `X-Content-Type-Options: nosniff`.
+- **Never from the browser's JSON.** `attachments` in a posted comment or reply body is ignored; only uploads create them (as with `screenshot`).
+- **Storage.** `putAttachment(commentId, aid, data, meta, replyId?)`, `getAttachment(aid) → { commentId, data } | null`, removed with their comment. File store: `attachments/<aid>.<ext>` beside `screenshots/`. D1: a new table `attachments (id TEXT PRIMARY KEY, comment_id TEXT NOT NULL, data BLOB NOT NULL)` created with `CREATE TABLE IF NOT EXISTS` like the others, so existing databases gain it on first use and nothing else changes. Contract tests for all three back ends.
+- **Advertise it.** `GET /v1/threads` adds `attachments: true`, so a toolbar only offers the button on a collector that has the routes.
+- **Export, MCP, inbox.** `formatExport` (toolbar agent's file) prints attachment URLs; `grabby_get_comment` returns attachment images after the screenshot (at most 6 images in all); the inbox shows thumbnails under a comment and under replies, fetched with the token and shown from blob URLs (its CSP allows `blob:`), opening full size in a new tab.
+
+### R8. Toolbar (packages/grabby/src/core)
+
+- **Tabs.** The list has three: "Open" (not marked done by the team; a comment the client approved stays here with its "Client approved" tag), "With replies" (as now, with the red unread count), "Done" (marked done by the team). Counts beside "Open" and "Done". "Open" is the default; the chosen tab is remembered for the tab session. Empty tab: one short line.
+- **Count on the toolbar button.** It shows the number of open comments the viewer can see (their own plus everyone's in team or shared view), not only the ones written in this browser. With unread replies it turns red and shows the unread count, as now.
+- **Attach an image** to a new comment and to a reply, only when the collector's `/v1/threads` answer has `attachments: true`:
+  - A visible button with icon and word, "Attach image", under the text field; it opens the file picker (`accept="image/*"`). Pasting an image into the field attaches it too. Up to 3; the button hides at 3.
+  - Each chosen image is shown as a small preview (48px) with a "Remove" control before sending.
+  - Before upload the image is decoded with `createImageBitmap`, scaled so its longest side is at most 1600px, and encoded as WebP (JPEG where WebP encoding is unavailable), reduced further until it is under 1.5 MB. A file that is not an image, or cannot be decoded, gets a toast: "That file isn't an image we can use."
+  - **Previews and received images are drawn on `<canvas>`**, never set as an `<img src>`: a site's `img-src` policy would block `blob:` or the collector's address, and a canvas needs neither. Received images are fetched with the same headers as other thread calls, decoded and drawn. Clicking one in a thread shows it larger (up to the window, inside Grabby's own root, closed by click or Esc).
+  - A comment's images go through the outbox after the comment itself, like its screenshot (kept in the existing IndexedDB store under the attachment id, retried, sent on the next visit if needed). A reply's images are uploaded right after the reply is accepted, with two retries; if they still fail, a toast says "The image couldn't be sent" and the reply stays.
+  - While an upload is pending the image shows from the local copy; once the collector lists it, from the collector. Merging threads must not drop a local attachment that has not arrived yet.
+  - A list row with images says "1 image" / "2 images" in its meta line.
+- **Export.** In standard and detailed, a comment's and each reply's attachments are listed as `/v1/attachments/<id>` (role-first format for replies as now); compact adds " (+1 image)".
+- **Budget.** The script budget may go up to 62 KB (63488 B) if needed; say so in the report.

@@ -1,8 +1,10 @@
 import { addStyles, hasStyles, removeStyles, getUiRoot, deepActiveElement, isEditableElement } from '../ui/root';
 import { h, paths, svgIcon, type IconSpec } from '../ui/dom';
 import { avatar, card, cardFloor, composer, message, teamName, type Composer } from '../ui/comment-card';
+import { imagePicker, imageThumb, type ImagePicker } from '../ui/images';
+import type { PreparedImage } from '../capture/image';
 import { authorLabel } from '../capture/export';
-import type { GrabbyComment, GrabbyReply } from '../types';
+import type { GrabbyAttachment, GrabbyComment, GrabbyReply } from '../types';
 import { formatRelativeTime } from './comments-panel';
 import { ICON_DELETE, ICON_DISMISS, ICON_EDIT } from './toolbar-icons';
 
@@ -12,6 +14,8 @@ const WIDTH = 320;
 /** The replies scroll past this height, and give up room down to LIST_MIN before the card moves. */
 const LIST_MAX = 320;
 const LIST_MIN = 60;
+/** New replies get at least this much, if they need it: the card moves up for them. */
+const LIST_ROOM = 200;
 
 /** What the person looking at a thread may do with it. */
 export interface ThreadView {
@@ -26,6 +30,8 @@ export interface ThreadView {
   me: string | null;
   /** Replies can reach the collector (the comment itself has been sent). */
   canReply: boolean;
+  /** The collector takes images. */
+  canAttach: boolean;
   /** No name saved yet, and the reply needs one: ask for it with the first reply. */
   askName: boolean;
   /** The reviewer may say the comment is done (or take that back). */
@@ -36,7 +42,8 @@ export interface ThreadView {
 
 export interface ThreadPopoverCallbacks {
   /** Resolves true once the reply is on the collector. */
-  onReply(comment: GrabbyComment, text: string, name: string | null): Promise<boolean>;
+  onReply(comment: GrabbyComment, text: string, name: string | null, images: PreparedImage[]): Promise<boolean>;
+  loadImage(image: GrabbyAttachment): Promise<Blob | null>;
   onStatus(comment: GrabbyComment, status: 'open' | 'resolved'): Promise<boolean>;
   /** The reviewer marked the comment done, or took that back. */
   onApprove(comment: GrabbyComment, approved: boolean): Promise<boolean>;
@@ -110,6 +117,15 @@ export function fitThread(want: number, floor: number, opened: number, rest: num
 }
 
 /**
+ * The height to reserve above the floor (`opened` in fitThread) once there is
+ * more to read in the replies. It only grows, so the card stays where the
+ * replies moved it, and never moves for a field that opens.
+ */
+export function makeRoom(opened: number, rest: number, replies: number): number {
+  return Math.max(opened, rest + Math.min(replies, LIST_ROOM));
+}
+
+/**
  * The thread under a comment: the comment, its replies and a reply box, the
  * way a pinned comment opens in a design tool. The reviewer who wrote the
  * comment can edit or delete it; both sides can mark it done.
@@ -123,11 +139,17 @@ export function createThreadPopover(callbacks: ThreadPopoverCallbacks): ThreadPo
   // Beside the marker, before fitting to the screen; kept when the marker goes.
   let spot: { left: number; top: number } | null = null;
   let opened = 0;
+  /** Height of the replies the card has made room for. */
+  let roomFor = 0;
   let reply: Composer | null = null;
   // The comment's own text while it is edited. Kept across renders, so a refresh can't touch it.
   let edit: Composer | null = null;
   let draft = '';
   let nameInput: HTMLInputElement | null = null;
+  /** Images being added to the reply. */
+  let images: ImagePicker | null = null;
+  /** Received images by id, kept across renders so they are fetched and drawn once. */
+  const thumbs = new Map<string, HTMLElement>();
   let busy = false;
   let keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
@@ -137,25 +159,35 @@ export function createThreadPopover(callbacks: ThreadPopoverCallbacks): ThreadPo
     return h('button', { type: 'button', class: icon ? `grabby-th-word ${cls}` : cls, [`data-grabby-${attr}`]: '', onclick: act(fn), ...props }, icon && small(icon), label);
   }
 
+  function gallery(list: GrabbyAttachment[] | undefined): HTMLElement[] {
+    if (!list?.length) return [];
+    return [h('div', { class: 'grabby-imgs' }, ...list.map((a) => {
+      const el = thumbs.get(a.id) ?? imageThumb(a, callbacks.loadImage);
+      thumbs.set(a.id, el);
+      return el;
+    }))];
+  }
+
   function item(r: GrabbyReply, v: ThreadView): HTMLElement {
     const label = v.replyLabel(r);
     const name = label === 'You' ? v.me : r.author.name ?? (r.author.role === 'team' ? 'Team' : null);
-    return message(name, r.author.role === 'team' ? teamName(r.author.name) : label, formatRelativeTime(r.createdAt), r.text);
+    return message(name, r.author.role === 'team' ? teamName(r.author.name) : label, formatRelativeTime(r.createdAt), r.text, ...gallery(r.attachments));
   }
 
   async function sendReply(): Promise<void> {
     if (!view || busy) return;
     const text = reply?.field.value.trim();
-    if (!text) return;
+    if (!text || images?.busy()) return;
     const name = nameInput ? nameInput.value.trim().slice(0, 80) || null : null;
     const current = view;
     busy = true;
     render();
-    const ok = await callbacks.onReply(current.comment, text, name);
+    const ok = await callbacks.onReply(current.comment, text, name, images?.images() ?? []);
     busy = false;
     if (!popover || view?.comment.id !== current.comment.id) return;
     if (ok) {
       draft = '';
+      images = null;
       if (reply) reply.field.value = '';
     }
     render();
@@ -232,7 +264,7 @@ export function createThreadPopover(callbacks: ThreadPopoverCallbacks): ThreadPo
     // The comment and its actions stay put; only the replies scroll.
     const readTo = popover.querySelector(TEXT)?.scrollTop ?? 0;
     const first = h('div', { class: 'grabby-th-first' },
-      message(c.author.name, v.mine ? 'You' : authorLabel(c.author), formatRelativeTime(c.createdAt), c.comment, ...actions),
+      message(c.author.name, v.mine ? 'You' : authorLabel(c.author), formatRelativeTime(c.createdAt), c.comment, ...gallery(c.attachments), ...actions),
     );
     if (edit) first.querySelector('.grabby-msg-text')!.replaceWith(edit.row);
     const list = c.replies?.length ? h('div', { class: 'grabby-th-list' }, ...c.replies.map((r) => item(r, v))) : null;
@@ -246,16 +278,19 @@ export function createThreadPopover(callbacks: ThreadPopoverCallbacks): ThreadPo
         nameInput.value = draftName;
         nameInput.disabled = !!edit;
       }
+      if (v.canAttach) images ??= imagePicker();
+      if (images) images.el.inert = busy || !!edit;
       reply = composer({
         placeholder: 'Reply',
         value: draft,
         avatar: avatar(v.me),
+        images,
         send: { attr: 'data-grabby-thread-reply', busy: busy || !!edit, run: () => { void sendReply(); } },
       });
       reply.field.disabled = !!edit;
       reply.field.maxLength = 5000;
       reply.field.setAttribute('data-grabby-reply', '');
-      foot = h('div', { class: 'grabby-th-foot' }, nameInput, reply.row);
+      foot = h('div', { class: 'grabby-th-foot' }, nameInput, reply.row, images?.el);
     }
 
     let status: HTMLElement | null = null;
@@ -309,13 +344,22 @@ export function createThreadPopover(callbacks: ThreadPopoverCallbacks): ThreadPo
     opened ||= height;
     const list = popover.querySelector<HTMLElement>('.grabby-th-list');
     const listNow = list?.offsetHeight ?? 0;
-    const { top, listMax } = fitThread(spot.top, cardFloor(), opened, height - listNow, list ? list.scrollHeight + 1 : 0); // 1: its top line
+    const rest = height - listNow;
+    const replies = list ? list.scrollHeight + 1 : 0; // 1: its top line
+    // A reply arrived, or its images did. While one is being sent, the field still holds it: wait.
+    const grew = height > 0 && !busy && replies > roomFor;
+    if (grew) {
+      roomFor = replies;
+      opened = makeRoom(opened, rest, replies);
+    }
+    const { top, listMax } = fitThread(spot.top, cardFloor(), opened, rest, replies);
     if (list && list.style.maxHeight !== `${listMax}px`) {
       // Room is taken from the top of the replies, so the ones being read stay above the field.
       const below = list.scrollHeight - list.clientHeight - list.scrollTop;
       list.style.maxHeight = `${listMax}px`;
       list.scrollTop = list.scrollHeight - list.clientHeight - below;
     }
+    if (list && grew) list.scrollTop = list.scrollHeight;
     const next = `${Math.round(spot.left)}px ${Math.round(top)}px`;
     if (next === placed) return;
     placed = next;
@@ -367,10 +411,13 @@ export function createThreadPopover(callbacks: ThreadPopoverCallbacks): ThreadPo
     placed = '';
     spot = null;
     opened = 0;
+    roomFor = 0;
     reply = null;
     edit = null;
     draft = '';
     nameInput = null;
+    images = null;
+    thumbs.clear();
     busy = false;
     if (keydownHandler) {
       document.removeEventListener('keydown', keydownHandler, true);
@@ -399,7 +446,7 @@ export function createThreadPopover(callbacks: ThreadPopoverCallbacks): ThreadPo
     hide: doHide,
     isVisible: () => !!popover,
     openId: () => view?.comment.id ?? null,
-    hasDraft: () => !!popover && !!((reply?.field.value ?? draft).trim() || edited()),
+    hasDraft: () => !!popover && !!((reply?.field.value ?? draft).trim() || images?.any() || edited()),
     dispose() {
       doHide();
       removeStyles(STYLE_ID);

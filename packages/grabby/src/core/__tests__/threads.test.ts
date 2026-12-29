@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { queryUi, getUiRoot } from '../ui/root';
 import { createGrabInstance } from '../grab';
 import { getSessionId, allSessionIds, getTeamToken, loadIdentity } from '../identity/session';
-import { fitThread } from '../toolbar/thread-popover';
+import { fitThread, makeRoom } from '../toolbar/thread-popover';
 import { consumeDeepLink } from '../live/deep-link';
 import type { GrabbyAPI, GrabbyComment } from '../types';
 
@@ -446,6 +446,7 @@ describe('comment threads', () => {
       expect(thread()!.querySelector('.grabby-th-approved')?.textContent).toBe(state === 'open' ? 'Client approved' : undefined);
       expect(status()!.textContent).toBe(state === 'open' ? 'Mark as done' : 'Done');
       queryUi<HTMLButtonElement>('[data-grabby-btn="history"]')!.click();
+      if (state === 'resolved') queryUi<HTMLButtonElement>('[data-grabby-tab="done"]')!.click();
       expect(queryUi('.grabby-row-done')!.textContent).toBe(state === 'open' ? 'Client approved' : 'Done');
     });
   });
@@ -477,7 +478,7 @@ describe('comment threads', () => {
       expect(threadButton('data-grabby-thread-edit')).not.toBeNull();
       expect(queryUi('#__grabby-thread__ input')).toBeNull(); // no name needed on their own
       history().click();
-      expect(tab('all')!.textContent).toBe('All feedback 2');
+      expect(tab('open')!.textContent).toBe('Open 2');
       expect(rows().map((r) => r.querySelectorAll('.grabby-comment-delete').length)).toEqual([1, 0]);
     });
 
@@ -548,7 +549,7 @@ describe('comment threads', () => {
       expect(rows().map((r) => !!r.querySelector('.grabby-row-dot'))).toEqual([false, true]);
 
       marker('cmt_11111111')!.click();
-      expect([badge().textContent, badge().classList.contains('grabby-badge-unread')]).toEqual(['1', false]); // back to the count
+      expect([badge().textContent, badge().classList.contains('grabby-badge-unread')]).toEqual(['3', false]); // back to the count
       api.dispose();
       start();
       await wait();
@@ -557,15 +558,49 @@ describe('comment threads', () => {
       expect(tab('replies')!.textContent!.trim()).toBe('With replies');
     });
 
-    it('a reviewer who only sees their own reads "Your feedback"', async () => {
-      sharing = { shared: false, me: [] };
-      onServer = [serverComment()];
+    it('keeps done comments on their own tab, and approved ones open', async () => {
+      onServer = [serverComment({ approved: { at: 1, by: 'Amina' } }), theirs({ status: 'resolved' })];
+      sessionStorage.setItem('grabby:v1:tab', 'all'); // from an earlier version
       start();
       await wait();
       history().click();
-      expect(tab('all')!.textContent).toBe('Your feedback 1');
+      expect([tab('open')!.textContent, tab('done')!.textContent]).toEqual(['Open 1', 'Done 1']);
+      expect(tab('open')!.getAttribute('aria-selected')).toBe('true');
+      expect(rows().map((r) => r.dataset.grabbyCommentId)).toEqual(['cmt_11111111']);
+      expect(queryUi('.grabby-row-done')!.textContent).toBe('Client approved');
+      tab('done')!.click();
+      expect(rows().map((r) => r.dataset.grabbyCommentId)).toEqual(['cmt_22222222']);
+      expect(sessionStorage.getItem('grabby:v1:tab')).toBe('done');
       tab('replies')!.click();
       expect(queryUi('.grabby-panel-empty')!.textContent).toBe('No replies yet');
+    });
+
+    it('says so in one line when a tab is empty', async () => {
+      start();
+      await wait();
+      history().click();
+      expect(queryUi('.grabby-panel-empty')!.textContent).toBe('No open comments');
+      tab('done')!.click();
+      expect(queryUi('.grabby-panel-empty')!.textContent).toBe('Nothing done yet');
+    });
+
+    it('counts every open comment the viewer can see on the toolbar button', async () => {
+      onServer = [serverComment(), theirs(), theirs({ id: 'cmt_33333333' }), theirs({ id: 'cmt_44444444', status: 'resolved' })];
+      start();
+      await wait();
+      expect(badge().textContent).toBe('3');
+      expect(history().getAttribute('aria-label')).toBe('Comments (3)');
+    });
+
+    it.each([[99, '99', false], [118, '118', true], [1000, '999+', true]])('shows the real count for %i open comments', async (n, text, wide) => {
+      onServer = Array.from({ length: n }, (_, i) => theirs({ id: `cmt_${String(i).padStart(8, '0')}`, page: { route: '/other', title: '', viewport: [1200, 800] } }));
+      start();
+      await wait(60);
+      expect(badge().textContent).toBe(text);
+      expect(history().classList.contains('grabby-btn-wide')).toBe(wide);
+      expect(queryUi('.grabby-btn-expand .grabby-badge')!.textContent).toBe(text);
+      history().click();
+      expect(tab('open')!.textContent).toBe(`Open ${n}`);
     });
 
     it('flags an unread reply on a comment already kept here', async () => {
@@ -764,6 +799,43 @@ describe('comment threads', () => {
     });
   });
 
+  it('moves the open card up for a reply that arrives, but not for Edit', async () => {
+    onServer = [serverComment()];
+    start();
+    await wait();
+    const pin = marker('cmt_11111111')!;
+    pin.getBoundingClientRect = () => ({ left: 100, top: 500, right: 124, bottom: 524, width: 24, height: 24, x: 100, y: 500, toJSON: () => ({}) });
+    pin.click();
+    const box = thread() as HTMLElement;
+    const list = () => box.querySelector<HTMLElement>('.grabby-th-list');
+    let content = 0;
+    const listHeight = () => Math.min(content, parseFloat(list()?.style.maxHeight || '320'));
+    const size = (el: HTMLElement, key: string, get: () => number) => Object.defineProperty(el, key, { get, configurable: true });
+    // jsdom has no layout: 300px of card (340 while editing) around the replies.
+    size(box, 'offsetHeight', () => (box.querySelector('[data-grabby-edit]') ? 340 : 300) + (list() ? listHeight() : 0));
+    const proto = HTMLElement.prototype;
+    const own = { offsetHeight: Object.getOwnPropertyDescriptor(proto, 'offsetHeight')!, scrollHeight: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight')! };
+    const isList = (el: Element) => el.classList.contains('grabby-th-list');
+    Object.defineProperty(proto, 'offsetHeight', { configurable: true, get(this: HTMLElement) { return isList(this) ? listHeight() : 0; } });
+    Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get(this: Element) { return isList(this) ? content : 0; } });
+    try {
+      await wait(60);
+      const floor = window.innerHeight - 80;
+      expect(parseFloat(box.style.top)).toBe(floor - 300);
+      content = 600;
+      onServer = [serverComment({ replies: [{ id: 'rpl_11111111', createdAt: 1, text: 'Like this', author: { name: 'Sam', role: 'team' } }] })];
+      document.dispatchEvent(new Event('visibilitychange'));
+      await wait(60);
+      expect([parseFloat(box.style.top), list()!.style.maxHeight, list()!.scrollTop]).toEqual([floor - 500, '200px', 600]);
+      threadButton('data-grabby-thread-edit')!.click();
+      await wait(60);
+      expect([parseFloat(box.style.top), list()!.style.maxHeight]).toEqual([floor - 500, '160px']);
+    } finally {
+      Object.defineProperty(proto, 'offsetHeight', own.offsetHeight);
+      Object.defineProperty(Element.prototype, 'scrollHeight', own.scrollHeight);
+    }
+  });
+
   it('leaving team view forgets the link and other people\'s comments', async () => {
     window.history.replaceState(null, '', '/#grabby-team=ik_abcdefghijklmnopqrstuv');
     role = 'team';
@@ -916,6 +988,35 @@ describe('where the thread card goes', () => {
     expect(fit(461, 40).top).toBe(187); // one short reply needs less
     expect(fit(521, 0).top).toBe(167); // no replies to shrink
     expect(fit(900).top).toBe(12);
+  });
+
+  // A marker low on the page: 335 is where a 353px card without replies ends up.
+  const low = (opened: number, rest: number, replies: number) => fitThread(400, 688, opened, rest, replies);
+
+  it('opens low on the page with room for a long thread', () => {
+    // Squeezed to 250px by the window: 190 of the card, 60 of 900px of replies.
+    expect(low(250, 190, 900).listMax).toBe(98);
+    const opened = makeRoom(250, 190, 900);
+    expect(low(opened, 190, 900)).toEqual({ top: 298, listMax: 200 });
+  });
+
+  it('moves up for a new reply, only as far as it needs', () => {
+    expect(low(353, 293, 140)).toEqual({ top: 335, listMax: 60 }); // squeezed
+    const short = makeRoom(353, 293, 140);
+    expect(low(short, 293, 140)).toEqual({ top: 255, listMax: 140 });
+    const long = makeRoom(short, 293, 600);
+    expect(low(long, 293, 600)).toEqual({ top: 195, listMax: 200 });
+    // High on the page there is room already.
+    expect(fitThread(100, 688, long, 293, 600).top).toBe(100);
+    // Never off the top.
+    expect(fitThread(400, 300, makeRoom(200, 293, 600), 293, 600).top).toBe(12);
+  });
+
+  it('stays where the replies moved it while editing', () => {
+    const opened = makeRoom(353, 293, 600);
+    expect(low(opened, 293, 600).top).toBe(195);
+    expect(low(opened, 333, 600)).toEqual({ top: 195, listMax: 160 });
+    expect(low(opened, 293, 600)).toEqual({ top: 195, listMax: 200 });
   });
 
   it('follows its marker and the floor', () => {
