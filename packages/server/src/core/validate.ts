@@ -36,11 +36,17 @@ export function parseEmail(value: unknown): string | undefined {
   return email.length <= 254 && EMAIL.test(email) ? email : undefined;
 }
 
-const str = (max: number) => z.pipe(z.string(), z.transform((s: string) => s.slice(0, max)));
+/** Line breaks and control characters become spaces; only the comment and reply texts may span lines. */
+const flat = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
+
+const str = (max: number) => z.pipe(z.string(), z.transform((s: string) => flat(s).slice(0, max)));
 const nullableStr = (max: number) => z.pipe(
   z.optional(z.nullable(z.string())),
-  z.transform((s: string | null | undefined) => (s == null ? null : s.slice(0, max))),
+  z.transform((s: string | null | undefined) => (s == null ? null : flat(s).slice(0, max))),
 );
+/** A name on one line, or null: a line break in one could pass for another entry in the text an agent reads. */
+export const cleanName = (name: string | null): string | null => name?.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim() || null;
+const personName = z.pipe(nullableStr(80), z.transform(cleanName));
 const int = z.pipe(
   z.optional(z.nullable(z.int().check(z.minimum(0), z.maximum(10_000_000)))),
   z.transform((n: number | null | undefined) => n ?? null),
@@ -52,7 +58,7 @@ const factsSchema = z.pipe(
   z.transform((facts: Record<string, unknown> | undefined) => {
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(facts ?? {}).slice(0, MAX_FACTS)) {
-      if (typeof v === 'string' || typeof v === 'number') out[k.slice(0, 40)] = String(v).slice(0, MAX_TEXT);
+      if (typeof v === 'string' || typeof v === 'number') out[flat(k).slice(0, 40)] = flat(String(v)).slice(0, MAX_TEXT);
     }
     return out;
   }),
@@ -86,7 +92,7 @@ const commentSchema = z.object({
   updatedAt: z.optional(z.int().check(z.positive())),
   comment: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_COMMENT)),
   author: z.object({
-    name: nullableStr(80),
+    name: personName,
     anonymous: z.boolean(),
     sessionId: z.string().check(z.regex(ID)),
     userId: nullableStr(120),
@@ -137,7 +143,7 @@ const replySchema = z.object({
   reply: z.object({
     id: z.string().check(z.regex(ID)),
     text: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_COMMENT)),
-    name: nullableStr(80),
+    name: personName,
   }),
 });
 
@@ -150,10 +156,10 @@ export function parseReplyPayload(body: unknown):
     return { ok: false, error: `Invalid reply: ${issue.path.join('.') || 'body'} ${issue.message}` };
   }
   const { id, text, name } = result.data.reply;
-  return { ok: true, reply: { id, text, name: name?.trim() || null } };
+  return { ok: true, reply: { id, text, name } };
 }
 
-const approvalSchema = z.object({ approved: z.boolean(), name: nullableStr(80) });
+const approvalSchema = z.object({ approved: z.boolean(), name: personName });
 
 export function parseApprovalPayload(body: unknown):
   | { ok: true; approved: boolean; name: string | null }
@@ -163,7 +169,7 @@ export function parseApprovalPayload(body: unknown):
     const issue = result.error.issues[0];
     return { ok: false, error: `Invalid approval: ${issue.path.join('.') || 'body'} ${issue.message}` };
   }
-  return { ok: true, approved: result.data.approved, name: result.data.name?.trim() || null };
+  return { ok: true, approved: result.data.approved, name: result.data.name };
 }
 
 /** Rebuilds a stored comment from validated input; the server owns status and screenshot. */

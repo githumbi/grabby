@@ -1,4 +1,5 @@
 import type { GrabbyReply } from '@githumbi/grabby/export';
+import { replyLabel } from './reply-label';
 import type { StoredComment } from './types';
 
 export interface EmailMessage {
@@ -26,11 +27,6 @@ export function oneLine(text: string, max: number): string {
 
 export function who(c: StoredComment): string {
   return !c.author.anonymous && c.author.name ? c.author.name : `Anonymous ${c.author.sessionId.replace(/-/g, '').slice(0, 4)}`;
-}
-
-/** Who wrote a reviewer's reply; with shared comments that may not be the comment's author. */
-export function replier(c: StoredComment, reply: GrabbyReply): string {
-  return reply.author.name === c.author.name ? who(c) : reply.author.name ?? 'Someone';
 }
 
 /** Sends through Resend (https://resend.com). `from` must be on a domain verified there. */
@@ -87,11 +83,13 @@ export function teamReplyEmail(to: string, c: StoredComment, reply: GrabbyReply,
   ]);
 }
 
-/** To the owner: a reviewer answered in a thread. */
-export function reviewerReplyEmail(to: string, c: StoredComment, reply: GrabbyReply, link: string | null, inbox: string | null): EmailMessage {
-  return compose(to, `${replier(c, reply)} replied on ${c.page.route}`, [
-    { label: `${replier(c, reply)} replied on ${oneLine(c.page.route, 140)}`, text: reply.text, link: link ? { href: link, label: 'View on the page' } : null },
-    { label: replier(c, reply) === who(c) ? 'Their comment' : `${who(c)}'s comment`, text: quote(c.comment) },
+/** To the owner: a reviewer answered in a thread. `authorRef` is the public ref of the comment's author. */
+export function reviewerReplyEmail(to: string, c: StoredComment, reply: GrabbyReply, authorRef: string, link: string | null, inbox: string | null): EmailMessage {
+  const from = replyLabel(c, reply, authorRef);
+  const own = !reply.author.ref || reply.author.ref === authorRef;
+  return compose(to, `${from} replied on ${c.page.route}`, [
+    { label: `${from} replied on ${oneLine(c.page.route, 140)}`, text: reply.text, link: link ? { href: link, label: 'View on the page' } : null },
+    { label: own ? 'Their comment' : `${who(c)}'s comment`, text: quote(c.comment) },
   ], footerFor(inbox, c.id));
 }
 

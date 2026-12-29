@@ -1,4 +1,6 @@
 import { authorLabel, estimateTokens, formatExport, type GrabbyComment } from '@githumbi/grabby/export';
+import { publicRef } from '../core/crypto';
+import { replyLabel } from '../core/reply-label';
 import { clear, h } from './dom';
 
 /*
@@ -26,6 +28,8 @@ let focusId: string | null = null;
 let lastSignature = '';
 /** Unsent replies by comment id, kept across redraws; a retry reuses the reply id. */
 const drafts = new Map<string, { id: string; text: string }>();
+/** Public refs by session id, for comments with an unnamed reply. */
+const refs = new Map<string, string>();
 const shotUrls = new Map<string, string>();
 
 function readHash(): void {
@@ -127,6 +131,7 @@ async function sendReply(c: Comment, button: HTMLButtonElement): Promise<void> {
     const res = await api(`/v1/comments/${encodeURIComponent(c.id)}/replies`, { method: 'POST', body: JSON.stringify({ reply: { id: draft.id, text: draft.text } }) });
     if (!res.ok) return toast(res.status === 409 ? 'This thread is full' : 'Could not send the reply');
     const saved = ((await res.json()) as { comment: Comment }).comment;
+    await loadRefs([saved]);
     drafts.delete(c.id);
     comments = comments.map((x) => (x.id === c.id ? saved : x));
     render();
@@ -152,7 +157,7 @@ function thread(c: Comment): HTMLElement {
   return h('div', { class: 'thread' },
     ...(c.replies ?? []).map((r) => h('div', { class: 'reply' },
       h('div', { class: 'meta' },
-        h('strong', null, r.author.role === 'team' ? r.author.name || 'Team' : authorLabel(c.author)),
+        h('strong', null, replyLabel(c, r, refs.get(c.author.sessionId))),
         h('span', { title: new Date(r.createdAt).toLocaleString() }, timeAgo(r.createdAt)),
       ),
       h('div', { class: 'reply-text' }, r.text),
@@ -292,12 +297,22 @@ function render(): void {
   }
 }
 
+/** Needs Web Crypto, which plain http outside localhost lacks; those replies then read "Anonymous". */
+async function loadRefs(list: Comment[]): Promise<void> {
+  if (!crypto.subtle) return;
+  await Promise.all(list.map(async ({ author, replies }) => {
+    if (refs.has(author.sessionId) || !replies?.some((r) => r.author.ref && !r.author.name)) return;
+    refs.set(author.sessionId, await publicRef(author.sessionId));
+  }));
+}
+
 async function load(): Promise<void> {
   try {
     const [metaRes, listRes] = await Promise.all([api('/v1/meta'), api('/v1/comments?status=all&limit=500')]);
     if (!metaRes.ok || !listRes.ok) throw new Error('load');
     meta = await metaRes.json() as Meta;
     const next = ((await listRes.json()) as { comments: Comment[] }).comments;
+    await loadRefs(next);
     // Auto-refresh only redraws when something changed, so the page doesn't jump.
     const signature = next.map((c) => `${c.id}:${c.status}:${c.updatedAt}:${c.screenshot ? 1 : 0}:${c.replies?.length ?? 0}`).join();
     if (signature === lastSignature && app.querySelector('main')) return;

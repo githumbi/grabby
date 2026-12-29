@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHandler, type HandlerDeps, type Peer } from '../handler';
+import { sendReplyAlerts } from '../alerts';
 import { resendSender, type EmailMessage } from '../email';
 import { MemoryStorage } from '../memory-storage';
 import { publicRef, sha256Hex } from '../crypto';
@@ -216,6 +217,37 @@ describe('shared comments', () => {
       expect((await call('PATCH', `/v1/comments/${c.id}`, reviewer(session), { status: 'resolved' })).status).toBe(401);
     }
     expect(await storage.get(c.id)).toEqual(before);
+  });
+
+  it('does not credit an unnamed reply to another anonymous reviewer in alerts', async () => {
+    const posts: string[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => { posts.push(String(init.body)); return new Response('ok'); });
+    try {
+      const alerts = { slack: 'https://hooks.slack.com/services/x', webhook: 'https://hooks.example/x' };
+      const c = stored(by(OTHER, { name: null, anonymous: true }));
+      const log = () => {};
+      const mail = { send: async (m: EmailMessage) => { sent.push(m); return true; }, link: () => null };
+      const answer = async (session: string) => {
+        posts.length = 0;
+        const ref = await publicRef(session);
+        await sendReplyAlerts({ ...alerts, email: 'owner@example.com' }, c, { id: 'rep_00000001', createdAt: 1, text: 'hi', author: { name: null, role: 'reviewer', ref } }, null, log, mail);
+        return { ref, slack: posts[0], webhook: JSON.parse(posts[1]).reply.author, mail: sent.at(-1)! };
+      };
+      const author = `Anonymous ${OTHER.slice(0, 4)}`;
+
+      const other = await answer(MINE);
+      const label = `Anonymous ${other.ref.slice(4, 8)}`;
+      expect(other.webhook).toBe(label);
+      expect(other.slack).toContain(`*${label} replied*`);
+      expect(other.mail.subject).toBe(`${label} replied on /pricing`);
+      expect(other.mail.text).toContain(`${author}'s comment`);
+
+      const own = await answer(OTHER);
+      expect(own.webhook).toBe(author);
+      expect(own.mail.text).toContain('Their comment');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('lets a reviewer answer anyone in the project under their own name, reopening the comment', async () => {

@@ -6,7 +6,7 @@ import { API_HEADERS, LOOPBACK_HOST, RateLimiter, forLog, isLoopbackOrigin, json
 import { teamReplyEmail, type EmailSender } from './email';
 import type { Storage } from './storage';
 import type { ListFilter, StoredComment } from './types';
-import { ID, MAX_REPLIES, parseApprovalPayload, parseCommentPayload, parseEmail, parseReplyPayload, sniffImage, toStoredShape } from './validate';
+import { ID, MAX_REPLIES, cleanName, parseApprovalPayload, parseCommentPayload, parseEmail, parseReplyPayload, sniffImage, toStoredShape } from './validate';
 import { SERVER_VERSION } from './version';
 
 const MAX_JSON_BYTES = 64 * 1024;
@@ -342,7 +342,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
 
     const reply: GrabbyReply = {
       id, createdAt: Date.now(), text: body,
-      author: { name: own ? comment.author.name : name, role: who.role, ...(session ? { ref: await publicRef(session) } : {}) },
+      author: { name: own ? cleanName(comment.author.name) : name, role: who.role, ...(session ? { ref: await publicRef(session) } : {}) },
     };
     const saved = await storage.addReply(comment.id, reply, { reopen: who.role === 'reviewer' });
     if (!saved) return json(404, { error: 'No such comment' });
@@ -367,7 +367,7 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
     if (!comment || !reaches(who, comment)) return json(404, { error: 'No such comment' });
     // A retry keeps the first approval's time and name.
     if (Boolean(comment.approved) === parsed.approved) return json(200, { ok: true, comment: await reviewerView(comment, who) });
-    const saved = await storage.setApproved(comment.id, parsed.approved ? { at: Date.now(), by: parsed.name || comment.author.name } : null);
+    const saved = await storage.setApproved(comment.id, parsed.approved ? { at: Date.now(), by: parsed.name ?? cleanName(comment.author.name) } : null);
     if (!saved) return json(404, { error: 'No such comment' });
     log(`[grabby] ${parsed.approved ? 'approved' : 'approval withdrawn'} on ${forLog(saved.page.route)}`);
     return json(200, { ok: true, comment: await reviewerView(saved, who) });

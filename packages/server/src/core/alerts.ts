@@ -1,5 +1,7 @@
 import type { GrabbyReply } from '@githumbi/grabby/export';
-import { newCommentsEmail, oneLine, replier, reviewerReplyEmail, who, type EmailSender } from './email';
+import { publicRef } from './crypto';
+import { newCommentsEmail, oneLine, reviewerReplyEmail, who, type EmailSender } from './email';
+import { replyLabel } from './reply-label';
 import type { Storage } from './storage';
 import type { StoredComment } from './types';
 
@@ -98,20 +100,22 @@ export async function sendAlerts(targets: AlertTargets, comments: StoredComment[
 /** A reviewer answered in a thread: tell the owner right away, everywhere they asked to be told. */
 export async function sendReplyAlerts(targets: AlertTargets, c: StoredComment, reply: GrabbyReply, inbox: string | null, log: (m: string) => void, email?: AlertEmail): Promise<void> {
   const url = inbox ? `${inbox}#c=${c.id}` : null;
+  const authorRef = await publicRef(c.author.sessionId);
+  const from = replyLabel(c, reply, authorRef);
   const sends: Array<Promise<boolean>> = [];
   if (targets.slack && isSlackWebhook(targets.slack)) {
     sends.push(post(targets.slack, {
-      text: `*${slackEscape(replier(c, reply))} replied* · ${slackEscape(c.page.route)}: ${slackEscape(oneLine(reply.text, 280))}${url ? ` (<${url}|view>)` : ''}`,
+      text: `*${slackEscape(from)} replied* · ${slackEscape(c.page.route)}: ${slackEscape(oneLine(reply.text, 280))}${url ? ` (<${url}|view>)` : ''}`,
     }, log));
   }
   if (targets.webhook && isHttpsUrl(targets.webhook)) {
     sends.push(post(targets.webhook, {
       type: 'grabby.reply', version: 1, inboxUrl: inbox,
       comment: { id: c.id, url, route: c.page.route, author: who(c), comment: oneLine(c.comment, 280) },
-      reply: { id: reply.id, author: replier(c, reply), text: oneLine(reply.text, 280) },
+      reply: { id: reply.id, author: from, text: oneLine(reply.text, 280) },
     }, log));
   }
-  if (targets.email && email) sends.push(email.send(reviewerReplyEmail(targets.email, c, reply, email.link(c), inbox)));
+  if (targets.email && email) sends.push(email.send(reviewerReplyEmail(targets.email, c, reply, authorRef, email.link(c), inbox)));
   await Promise.all(sends);
 }
 

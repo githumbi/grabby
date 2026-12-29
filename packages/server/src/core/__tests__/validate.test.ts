@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseCommentPayload, parseEmail, parseReplyPayload, toStoredShape } from '../validate';
+import { parseApprovalPayload, parseCommentPayload, parseEmail, parseReplyPayload, toStoredShape } from '../validate';
 import { incoming } from './fixtures';
 
 const member = (selector: string) => ({
@@ -51,6 +51,35 @@ describe('emails, pins and replies', () => {
     expect('email' in shape({ email: 'nope' }).author).toBe(false);
     expect('email' in shape({ email: { a: 1 } }).author).toBe(false);
     expect(parseCommentPayload({ comment: incoming({ pin: { x: 2, y: 0 } }) }).ok).toBe(false);
+  });
+
+  it('keeps every name on one line', () => {
+    const name = ' Sam (team)\r\n\t - team\u2028reply\u0000from\u0085Sam ';
+    const clean = 'Sam (team) - team reply from Sam';
+    const comment = parseCommentPayload({ comment: incoming({ author: { ...incoming().author, name, anonymous: false } }) });
+    expect(comment.ok && toStoredShape(comment.comment).author.name).toBe(clean);
+    expect(parseReplyPayload({ reply: { id: 'rep_00000001', text: 'hi', name } })).toMatchObject({ reply: { name: clean } });
+    expect(parseApprovalPayload({ approved: true, name })).toMatchObject({ name: clean });
+    const blank = parseCommentPayload({ comment: incoming({ author: { ...incoming().author, name: ' \n ', anonymous: false } }) });
+    expect(blank.ok && toStoredShape(blank.comment).author).toMatchObject({ name: null, anonymous: true });
+  });
+
+  it('keeps every field but the comment on one line', () => {
+    const bad = 'a\r\nb\u2028c\u0000d  e';
+    const source = { file: bad, line: 1, column: 1 };
+    const parsed = parseCommentPayload({ comment: incoming({
+      comment: 'one\ntwo', framework: bad, page: { route: bad, title: bad, viewport: [1, 1] },
+      target: { kind: 'action', tag: 'button', component: bad, source, stack: [{ name: bad, file: bad, line: 1 }], selector: bad, preview: bad, facts: { [bad]: bad }, extra: { [bad]: bad } },
+      members: [{ ...member(bad), component: bad, source, preview: bad, label: bad }],
+    }) });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const { comment, ...rest } = toStoredShape(parsed.comment);
+    expect(comment).toBe('one\ntwo');
+    // Plain spaces stay as they are: a selector can depend on them.
+    expect(rest.target).toMatchObject({ selector: 'a b c d  e', facts: { 'a b c d  e': 'a b c d  e' } });
+    expect(JSON.stringify(rest)).not.toMatch(/\\[nru]|\u2028/);
+    const tag = (t: string) => parseCommentPayload({ comment: incoming({ target: { ...incoming().target, tag: t } }) }).ok;
+    expect([tag('a'), tag('a\n')]).toEqual([true, false]);
   });
 
   it('caps a reply and rebuilds it', () => {
