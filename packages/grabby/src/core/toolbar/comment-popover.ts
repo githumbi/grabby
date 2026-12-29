@@ -1,6 +1,8 @@
 import { addStyles, hasStyles, removeStyles, getUiRoot, deepActiveElement, isEditableElement } from '../ui/root';
 import { h } from '../ui/dom';
 import { avatar, card, cardFloor, composer } from '../ui/comment-card';
+import { imagePicker, type ImagePicker } from '../ui/images';
+import type { PreparedImage } from '../capture/image';
 
 const POPOVER_ID = '__grabby-comment-popover__';
 const STYLE_ID = '__grabby-comment-styles__';
@@ -22,6 +24,8 @@ export interface CommentShowOpts {
   heading?: string;
   /** Who is writing, when a name is known: their avatar goes beside the field. */
   writer?: string | null;
+  /** The collector takes images: offer to attach them (new comments only). */
+  canAttach?: boolean;
 }
 
 /** What the commenter chose on the identity step. */
@@ -32,6 +36,8 @@ export interface IdentityChoice {
 export interface CommentCtx {
   mode: CommentMode;
   entryId?: string;
+  /** Images attached to a new comment. */
+  images?: PreparedImage[];
 }
 
 export interface CommentPopoverCallbacks {
@@ -62,6 +68,7 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
   let pendingValue = '';
   let nameInput: HTMLInputElement | null = null;
   let initialValue = '';
+  let images: ImagePicker | null = null;
 
   function injectStyles(): void {
     if (hasStyles(STYLE_ID)) return;
@@ -126,7 +133,7 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
 
   function save(): void {
     const v = textarea?.value.trim();
-    if (!v) return;
+    if (!v || images?.busy()) return;
     pendingValue = v;
     if (askIdentity) showIdentityStep();
     else finish();
@@ -152,7 +159,7 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
   }
 
   function finish(identity?: IdentityChoice): void {
-    const ctx = currentCtx;
+    const ctx = images?.any() ? { ...currentCtx, images: images.images() } : currentCtx;
     const value = pendingValue;
     doHide();
     if (identity) callbacks.onSubmit(value, ctx, identity);
@@ -245,6 +252,7 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
     popover = null;
     textarea = null;
     nameInput = null;
+    images = null;
     stage = 'comment';
     detachKey();
   }
@@ -258,18 +266,21 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
       currentCtx = { mode: opts.mode, entryId: opts.entryId };
       askIdentity = opts.askIdentity === true && !edit;
       visible = true;
+      images = opts.canAttach && !edit ? imagePicker() : null;
       const box = composer({
         placeholder: 'Add a comment',
         value: initialValue,
         avatar: opts.writer ? avatar(opts.writer) : null,
         // Editing has Save instead.
         send: edit ? undefined : { attr: 'data-grabby-send', run: save },
+        images,
         onInput: keepOnScreen,
       });
       textarea = box.field;
       const el = popover = card({ id: POPOVER_ID, role: 'dialog', 'aria-label': 'Comment' });
       if (opts.heading) el.append(h('div', { class: 'grabby-cp-heading', title: opts.heading }, opts.heading));
       el.append(box.row);
+      if (images) el.append(images.el);
       if (edit) el.append(editActions());
       getUiRoot().appendChild(el);
       box.sync();
@@ -289,7 +300,7 @@ export function createCommentPopover(callbacks: CommentPopoverCallbacks): Commen
     isVisible(): boolean { return visible; },
     hasDraft(): boolean {
       if (!visible) return false;
-      if (stage === 'identity') return true;
+      if (stage === 'identity' || images?.any()) return true;
       const v = textarea?.value.trim() ?? '';
       return v !== '' && v !== initialValue.trim();
     },

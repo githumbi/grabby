@@ -8,6 +8,8 @@ export interface OutboxDeps {
   getComment(id: string): GrabbyComment | undefined;
   getScreenshot(localId: string): Promise<Blob | null>;
   onState(id: string, state: SyncState, detail?: string): void;
+  /** An attached image was refused, or couldn't be delivered in time. */
+  onImageFailed?(id: string, imageId: string): void;
 }
 
 export interface Outbox {
@@ -23,7 +25,7 @@ export interface Outbox {
   remove(id: string, sessionId: string, delayMs?: number): void;
   /** Undo: true when the delete was cancelled before it reached the server. */
   cancelRemove(id: string): boolean;
-  /** Still has work for this comment (the comment itself or its screenshot). */
+  /** Still has work for this comment (the comment itself, its screenshot or images). */
   isQueued(id: string): boolean;
   /** Retry everything queued now instead of waiting out the backoff. */
   flush(): void;
@@ -34,7 +36,9 @@ export interface Outbox {
 
 interface Job {
   id: string;
-  kind: 'comment' | 'shot' | 'delete';
+  kind: 'comment' | 'shot' | 'image' | 'delete';
+  /** Image jobs only: which of the comment's attachments. */
+  image?: string;
   /** Delete jobs only: the comment is gone locally, so its session is kept here. */
   session?: string;
   attempts: number;
@@ -61,6 +65,7 @@ function loadJobs(): Job[] {
     if (!Array.isArray(jobs)) return [];
     return jobs
       .filter((j) => typeof j.id === 'string' && (j.kind === 'comment' || j.kind === 'shot'
+        || (j.kind === 'image' && typeof j.image === 'string')
         || (j.kind === 'delete' && typeof j.session === 'string')))
       // Queues saved before `created` existed start their two weeks now.
       .map((j) => (typeof j.created === 'number' ? j : { ...j, created: Date.now() }));
@@ -101,9 +106,9 @@ export function createOutbox(deps: OutboxDeps): Outbox {
     return { ...(deps.projectKey ? { 'X-Grabby-Key': deps.projectKey } : {}), ...extra };
   }
 
-  function add(id: string, kind: Job['kind']): void {
-    if (jobs.some((j) => j.id === id && j.kind === kind)) return;
-    jobs.push({ id, kind, attempts: 0, next: 0, created: Date.now() });
+  function add(id: string, kind: Job['kind'], image?: string): void {
+    if (jobs.some((j) => j.id === id && j.kind === kind && j.image === image)) return;
+    jobs.push({ id, kind, image, attempts: 0, next: 0, created: Date.now() });
     save();
     schedule(0);
   }
@@ -117,10 +122,10 @@ export function createOutbox(deps: OutboxDeps): Outbox {
   /** Strips what only makes sense in this browser before it leaves. */
   function wireShape(c: GrabbyComment) {
     // The pin goes along, so the marker comes back in the same spot on a later
-    // visit. Replies, status and approval belong to the collector; an email
+    // visit. Replies, status, approval and attachments belong to the collector; an email
     // saved by an earlier version stays here.
-    const { screenshot: _shot, sync: _sync, replies: _replies, status: _status, approved: _approved, ...rest } = c;
-    void _shot; void _sync; void _replies; void _status; void _approved;
+    const { screenshot: _shot, sync: _sync, replies: _replies, status: _status, approved: _approved, attachments: _images, ...rest } = c;
+    void _shot; void _sync; void _replies; void _status; void _approved; void _images;
     return { ...rest, author: { ...rest.author, email: undefined } };
   }
 
@@ -162,6 +167,7 @@ export function createOutbox(deps: OutboxDeps): Outbox {
         // Re-read: the screenshot often finishes rendering while the POST is
         // in flight, and sendScreenshot() skips while this job is queued.
         if (deps.getComment(job.id)?.screenshot?.localId) add(job.id, 'shot');
+        for (const a of deps.getComment(job.id)?.attachments ?? []) if (a.localId) add(job.id, 'image', a.id);
         return 'done';
       }
       if (res.status === 429 || res.status >= 500) return 'retry';
@@ -169,11 +175,15 @@ export function createOutbox(deps: OutboxDeps): Outbox {
       return 'drop';
     }
 
-    const localId = comment.screenshot?.localId;
+    const image = job.kind === 'image' ? comment.attachments?.find((a) => a.id === job.image) : comment.screenshot;
+    // Nothing to send, or the collector already lists it.
+    if (job.kind === 'image' && !image?.localId) return 'done';
+    const localId = image?.localId;
     const blob = localId ? await deps.getScreenshot(localId) : null;
     if (!blob) return 'drop';
-    const { width, height } = comment.screenshot!;
-    const res = await fetch(`${base}/v1/comments/${encodeURIComponent(job.id)}/screenshot?w=${width}&h=${height}`, {
+    const { width, height } = image!;
+    const route = job.kind === 'image' ? `attachments/${encodeURIComponent(job.image!)}` : 'screenshot';
+    const res = await fetch(`${base}/v1/comments/${encodeURIComponent(job.id)}/${route}?w=${width}&h=${height}`, {
       method: 'PUT',
       credentials: 'omit',
       keepalive: blob.size < KEEPALIVE_MAX,
@@ -206,6 +216,7 @@ export function createOutbox(deps: OutboxDeps): Outbox {
           if (job.kind === 'comment' && outcome === 'done') deps.onState(job.id, 'sent');
           if (job.kind === 'comment' && outcome === 'retry') deps.onState(job.id, 'failed', 'could not reach the feedback server for 14 days');
         }
+        if (job.kind === 'image' && outcome !== 'done' && !jobs.includes(job)) deps.onImageFailed?.(job.id, job.image!);
         save();
       }
     } finally {

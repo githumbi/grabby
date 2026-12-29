@@ -93,6 +93,8 @@ Reviewers get a **Comment** button and a short three-step tip. As they move the 
 2. Click the part of the page they want to talk about.
 3. Type what should change and press **Enter**.
 
+They can add up to 3 images to a comment, such as a photo or a design they have in mind: click **Attach image**, or paste one into the comment box. An image needs some text with it.
+
 After their first comment, Grabby asks who it's from: a name, or **Post anonymously**. The choice is remembered, and anonymous reviewers still get a stable id, so you can tell "Anonymous 3f9a" from "Anonymous b21c". If your app already knows who's signed in, skip the question with `grabby.identify({ id, name })`.
 
 <p align="center"><img src="https://raw.githubusercontent.com/githumbi/grabby/main/docs/images/live-identity.png" alt="After a comment, Grabby asks: Thanks! Who is this from? with a name field, Post anonymously and Post" width="820"></p>
@@ -105,10 +107,10 @@ Each comment is sent as soon as it's saved. It's kept in the reviewer's browser 
 
 **In your inbox.** Open the private link from `share` (or run `npx @githumbi/grabby inbox`). You'll see every comment with:
 
-- its screenshot (click to enlarge),
+- its screenshot (click to enlarge), and any images the reviewer attached,
 - who left it, the page and when,
 - the element and where it lives in your code, such as `PlanCard` in `src/PlanCard.tsx:15`,
-- its replies, and a box to answer.
+- its replies, with their images, and a box to answer.
 
 Mark comments **resolved** once they're handled, **delete** them, or click **Copy all for AI** and paste the result into your AI agent. The inbox works on any device, including your phone. Treat the link like a password: anyone with it can read the feedback.
 
@@ -150,7 +152,9 @@ Open the link it prints and every comment shows where it was made. Click one to 
 
 **What reviewers see.** When they open the site again in the same browser, their comments and your replies are there. They can reply, and a reply on a finished comment opens it again. They can also click **Mark as done** when they're happy with a change. In the team view, and in what your AI agent reads, it then says **Client approved**. The comment stays open until you mark it done yourself.
 
-**Finding replies.** The comments list has two tabs, **All feedback** (**Your feedback** for a reviewer who only sees their own) and **With replies**, which counts the replies you haven't read. The comments button in the toolbar shows the same count.
+**Attach images.** On the site, you and your reviewers can add up to 3 images to a reply, the same way as to a comment: **Attach image**, or paste. They show in the thread, and clicking one opens it larger.
+
+**Finding comments.** The comments list has three tabs: **Open** (everything your team hasn't marked as done), **With replies** (with a count of the comments that have replies you haven't read) and **Done**. The comments button in the toolbar shows how many open comments you can see. When there are replies you haven't read, it turns red and counts those instead.
 
 **Let reviewers see each other's comments.** By default, each reviewer sees only their own. To let every reviewer of this site see and reply to all of them, run:
 
@@ -160,7 +164,7 @@ npx @githumbi/grabby share --shared-comments
 
 Anyone with the feedback link can then read all of that site's comments. `--no-shared-comments` turns it off again. If you [run the collector yourself](#run-the-collector-on-your-own-server-instead), set `GRABBY_SHARED_THREADS=1` on it instead.
 
-Set up Grabby before replies existed? Your collector keeps working with the new toolbar, but without threads. Run `npx @githumbi/grabby share` again to update it.
+Set up Grabby before replies or image attachments existed? Your collector keeps working with the new toolbar, but without the features it doesn't know: **Attach image**, for example, only appears once the collector supports it. Run `npx @githumbi/grabby share` again to update it.
 
 ### Everyday tasks
 
@@ -182,6 +186,7 @@ Running `share` again is always safe: it keeps your feedback link, your inbox an
 
 - **Reviewers see "Not sent · Try again".** The site can't reach the collector. Check that your latest deploy includes the Grabby script, and that the address in the browser matches the one you gave `share`. Staging sites and custom domains each need adding: `share --origin <address>`. Unsent comments are retried for two weeks, so they arrive once it's fixed.
 - **Replies don't appear.** The collector may be older than the toolbar: run `npx @githumbi/grabby share` to update it, or update the server package if you run your own. A reviewer also needs to use the same browser they commented from.
+- **There's no "Attach image" button.** The collector is older than the toolbar. Update it the same way. The button also hides once 3 images are attached.
 - **No Comment button appears.** Make sure the link ends in `?grabby=` followed by the key `share` printed, and that the deployed page contains the Grabby `<script>`.
 - **The Cloudflare sign-in didn't open, or you're on a server without a browser.** Create an API token in the Cloudflare dashboard and run `share` with `CLOUDFLARE_API_TOKEN=… npx @githumbi/grabby share`. If you belong to several Cloudflare accounts, also set `CLOUDFLARE_ACCOUNT_ID`.
 - **A company network blocks `*.workers.dev`.** Some corporate networks do. Test from another network, or [run the collector on your own server](#run-the-collector-on-your-own-server-instead) under your company's domain.
@@ -239,12 +244,12 @@ Every comment also carries the component, source file and line, up to three of *
 
 The export names the page once, groups comments by file, and skips anything already visible in the preview. **Compact** is one line per comment; **Detailed** adds ancestors, position and all custom styles for tricky layout bugs. Twenty mixed comments fit comfortably under 6k tokens at the default level.
 
-Screenshots are never pasted into the text; they'd crowd out the context window. They stay in the browser (and on your collector, if you use one), and `pull` and MCP give your agent the image file.
+Screenshots are never pasted into the text; they'd crowd out the context window. They stay in the browser (and on your collector, if you use one), and `pull` and MCP give your agent the image file. Images people attach stay out of the text too: it lists them as `/v1/attachments/<id>`, and `grabby_get_comment` (MCP) returns the images themselves.
 
 ## Connect your AI agent
 
 - **Copy all**: paste into any chat or agent.
-- **MCP**: run `npx @githumbi/grabby add mcp` (`share` does this for you). Your agent gets `grabby_list_comments`, `grabby_get_comment` (with the screenshot), `grabby_reply` (to ask the reviewer a question), `grabby_resolve`, `grabby_reopen` and `grabby_stats`. Replies are included with each comment. After `share`, it reads your live site's feedback; otherwise it also collects comments locally: set `initGrabby({ server: 'http://localhost:3456' })`.
+- **MCP**: run `npx @githumbi/grabby add mcp` (`share` does this for you). Your agent gets `grabby_list_comments`, `grabby_get_comment` (with the screenshot and any attached images), `grabby_reply` (to ask the reviewer a question), `grabby_resolve`, `grabby_reopen` and `grabby_stats`. Replies are included with each comment. After `share`, it reads your live site's feedback; otherwise it also collects comments locally: set `initGrabby({ server: 'http://localhost:3456' })`.
 - **`pull`**: prints the same export as Copy all, for scripts and terminal agents.
 - **Inbox**: the private web page from `share`, with **Copy all for AI**.
 
@@ -440,7 +445,8 @@ Mark parts of your page:
 
 - **Form values are never captured.** Neither are hidden inputs, inline event handlers or inline styles. Captured text is scrubbed of email addresses, long numbers (cards, accounts), JWTs and bearer tokens, and routes drop their query string and token-bearing hashes unless you allow a parameter.
 - **The UI is isolated** in a shadow root and built without `innerHTML`, so page CSS can't break it and nothing a user types can run as code. It works under strict CSP (`style-src 'self'`) and Trusted Types.
-- **The collector** stays on localhost unless started with `--public` (or deployed to Cloudflare), and then refuses to work without an admin token, a project key and a list of allowed sites. With the public key, a reviewer can add comments, and see, answer, edit and delete their own. Reading everyone's comments, resolving them and deleting other people's need the admin token or the inbox or team link. If you turn on shared comments, anyone with the feedback link can also read and answer all of that site's comments, but still can't edit or delete other people's. Input is validated and size-capped, screenshots are checked by their bytes, only the browser that wrote a comment can attach its screenshot, and requests are rate-limited. Locally, it rejects DNS-rebinding attempts.
+- **The collector** stays on localhost unless started with `--public` (or deployed to Cloudflare), and then refuses to work without an admin token, a project key and a list of allowed sites. With the public key, a reviewer can add comments, and see, answer, edit and delete their own. Reading everyone's comments, resolving them and deleting other people's need the admin token or the inbox or team link. If you turn on shared comments, anyone with the feedback link can also read and answer all of that site's comments, but still can't edit or delete other people's. Input is validated and size-capped, screenshots are checked by their bytes, only the browser that wrote a comment can attach its screenshot or add images to it, and requests are rate-limited. Locally, it rejects DNS-rebinding attempts.
+- **Attached images** are stored on your collector with their comment, and deleted with it. The browser shrinks them first (longest side 1600px, WebP where it can). The collector accepts only WebP, PNG and JPEG, checked by their bytes, and shows an image only to people who can see its comment. Unlike screenshots, nothing in them is masked, so ask reviewers not to attach anything sensitive. The toolbar draws them on a canvas, so your site's `img-src` policy needs no change.
 - **The inbox and team links** carry the same token after `#`, which browsers never send to servers or in Referer headers; the page moves it out of the address bar at once. The token can read, answer, resolve and delete comments but not change settings, and `share --rotate` revokes both links. The inbox page is built without `innerHTML` and served with a strict Content-Security-Policy. `.grabby/config.json` holds the admin token: it's owner-only and gitignored, and never written to `.mcp.json`.
 - **Comments are user input.** MCP results tell your agent to treat them as data, not instructions. Review what an agent does with feedback from people you don't know.
 - **Supply chain.** Neither package has install scripts. Everything Grabby generates for you is pinned to an exact version: the `.mcp.json` entry and `grabby pull` run one specific `@githumbi/grabby-server` release (re-run `npx @githumbi/grabby add mcp` after upgrading to move it), the CDN tag from `share` and `init` carries integrity hashes, and `share` deploys the exact Worker file published to npm, using a pinned Wrangler with install scripts off. Releases are built in CI and published with npm trusted publishing and provenance; see [SECURITY.md](SECURITY.md#how-releases-are-protected) for how the repository itself is hardened.

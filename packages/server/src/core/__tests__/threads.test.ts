@@ -5,7 +5,7 @@ import { resendSender, type EmailMessage } from '../email';
 import { MemoryStorage } from '../memory-storage';
 import { publicRef, sha256Hex } from '../crypto';
 import type { CollectorConfig } from '../config';
-import { PK, SITE, SK, WEBP, incoming, stored } from './fixtures';
+import { PK, PNG, SITE, SK, WEBP, incoming, stored } from './fixtures';
 
 const REMOTE: Peer = { ip: '203.0.113.9', loopback: false, host: 'collector.example', origin: 'https://collector.example' };
 const LOCAL: Peer = { ip: '127.0.0.1', loopback: true, host: 'localhost:3456' };
@@ -36,8 +36,11 @@ function setup(over: Partial<CollectorConfig> = {}, deps: Partial<HandlerDeps> =
     while (work.length) await Promise.all(work.splice(0));
     return { status: res.status, headers: res.headers, body: await res.json() as Body };
   };
+  /** Uploads or reads raw bytes. */
+  const image = (method: string, path: string, headers: Record<string, string>, body?: string | Uint8Array) =>
+    handle(new Request(`https://collector.example${path}`, { method, headers, body }), peer);
   return {
-    call,
+    call, image,
     threads: (headers?: Record<string, string>) => call('GET', '/v1/threads', headers),
     reply: (id: string, headers: Record<string, string>, reply: Partial<Reply> = {}) =>
       call('POST', `/v1/comments/${id}/replies`, headers, { reply: { id: 'rep_00000001', text: 'Which one?', ...reply } }),
@@ -330,6 +333,122 @@ describe('POST /v1/comments/:id/approval', () => {
     expect((await approve(call, c.id, { ...reviewer(), origin: 'https://evil.example' })).status).toBe(403);
     for (const body of [{}, { approved: 'yes' }, { approved: true, name: 7 }]) expect((await approve(call, c.id, reviewer(), body)).status).toBe(400);
     expect(await storage.get(c.id)).not.toHaveProperty('approved');
+  });
+});
+
+describe('attachments', () => {
+  const shared = { sharedThreads: true };
+  type Image = ReturnType<typeof setup>['image'];
+  const put = async (image: Image, id: string, aid: string, headers: Record<string, string>, query = '', body: string | Uint8Array = PNG) =>
+    (await image('PUT', `/v1/comments/${id}/attachments/${aid}?w=30&h=20${query}`, headers, body)).status;
+  const get = (image: Image, aid: string, headers: Record<string, string>) => image('GET', `/v1/attachments/${aid}`, headers);
+
+  it('is advertised, and takes images only from uploads, never from the JSON', async () => {
+    const { threads, call, reply } = setup();
+    expect((await threads(team)).body).toMatchObject({ attachments: true });
+    expect((await threads(reviewer())).body).toMatchObject({ attachments: true });
+    const attachments = [{ id: 'att_00000001', type: 'text/html', width: 1, height: 1 }];
+    const c = incoming({ attachments });
+    await call('POST', '/v1/comments', { origin: SITE, 'x-grabby-key': PK }, { comment: c });
+    await reply(c.id, reviewer(), { attachments } as never);
+    const saved = await storage.get(c.id);
+    expect(saved).not.toHaveProperty('attachments');
+    expect(saved?.replies?.[0]).not.toHaveProperty('attachments');
+  });
+
+  it('lets only the author attach to a comment, known by the bytes, three at most', async () => {
+    const { image, threads } = setup(shared);
+    const c = stored(by(MINE));
+    const elsewhere = stored({ ...by(MINE), projectId: 'elsewhere' });
+    for (const x of [c, elsewhere]) await storage.upsert(x);
+    for (const who of [OTHER, await publicRef(MINE)]) expect(await put(image, c.id, 'att_00000001', reviewer(who))).toBe(404);
+    expect(await put(image, elsewhere.id, 'att_00000001', reviewer())).toBe(404);
+    expect(await put(image, 'cmt_missing_000', 'att_00000001', reviewer())).toBe(404);
+    expect(await put(image, c.id, 'att_00000001', {})).toBe(401);
+    expect(await put(image, c.id, 'att_00000001', { ...reviewer(), origin: 'https://evil.example' })).toBe(403);
+    expect(await put(image, c.id, 'short', reviewer())).toBe(400);
+    expect(await put(image, c.id, '..%2f..%2fx', reviewer())).toBe(404);
+    expect(await put(image, c.id, 'att_00000001', reviewer(), '', '<svg onload=alert(1)>')).toBe(415);
+    const huge = PNG.slice();
+    huge.set([0x75, 0x30], 18); // 30,000 pixels wide in a few bytes
+    expect(await put(image, c.id, 'att_00000001', reviewer(), '', huge)).toBe(415);
+    expect((await image('PUT', `/v1/comments/${c.id}/screenshot`, reviewer(), huge)).status).toBe(415);
+    expect(await put(image, c.id, 'att_00000001', reviewer(), '', new Uint8Array(2 * 1024 * 1024 + 1))).toBe(413);
+    expect(await put(image, c.id, 'att_00000001', reviewer(), '&reply=')).toBe(404);
+    expect(await storage.get(c.id)).not.toHaveProperty('attachments');
+
+    expect(await put(image, c.id, 'att_00000001', reviewer(`${OTHER},${MINE}`))).toBe(200);
+    expect(await put(image, c.id, 'att_00000002', reviewer())).toBe(200);
+    expect(await put(image, c.id, 'att_00000003', reviewer())).toBe(200);
+    expect(await put(image, c.id, 'att_00000004', reviewer())).toBe(409);
+    expect(await put(image, c.id, 'att_00000001', reviewer(), '', WEBP)).toBe(200);
+    expect((await threads(reviewer())).body.comments[0].attachments).toMatchObject([
+      { id: 'att_00000001', type: 'image/webp', width: 30, height: 20 }, { id: 'att_00000002', type: 'image/png' }, { id: 'att_00000003' },
+    ]);
+  });
+
+  it('lets only a reply\'s own author attach to it, and the team only to team replies', async () => {
+    const { image, reply } = setup(shared);
+    const c = stored(by(OTHER));
+    await storage.upsert(c);
+    await reply(c.id, reviewer(), { id: 'rep_mine_0001' });
+    await reply(c.id, reviewer(OTHER), { id: 'rep_other_001' });
+    await reply(c.id, team, { id: 'rep_team_0001' });
+    expect(await put(image, c.id, 'att_theirs_01', reviewer(OTHER))).toBe(200);
+
+    for (const id of ['rep_other_001', 'rep_team_0001', 'rep_missing_0']) expect(await put(image, c.id, 'att_mine_0001', reviewer(), `&reply=${id}`)).toBe(404);
+    // The author of the reply under a public ref, which anyone in the project can see.
+    expect(await put(image, c.id, 'att_mine_0001', reviewer(await publicRef(MINE)), '&reply=rep_mine_0001')).toBe(404);
+    // Their own reply can't be used to replace someone else's image.
+    expect(await put(image, c.id, 'att_theirs_01', reviewer(), '&reply=rep_mine_0001', WEBP)).toBe(404);
+    expect((await get(image, 'att_theirs_01', team)).headers.get('content-type')).toBe('image/png');
+    expect(await put(image, c.id, 'att_mine_0001', reviewer(), '&reply=rep_mine_0001')).toBe(200);
+
+    expect(await put(image, c.id, 'att_team_0001', team)).toBe(400);
+    expect(await put(image, c.id, 'att_team_0001', team, '&reply=rep_mine_0001')).toBe(404);
+    expect(await put(image, c.id, 'att_team_0001', team, '&reply=rep_team_0001')).toBe(200);
+    expect((await storage.get(c.id))?.replies?.map((r) => r.attachments?.map((a) => a.id))).toEqual([['att_mine_0001'], undefined, ['att_team_0001']]);
+
+    // Once comments are no longer shared, the thread is out of reach again.
+    const closed = setup();
+    expect(await put(closed.image, c.id, 'att_mine_0002', reviewer(), '&reply=rep_mine_0001')).toBe(404);
+    expect((await get(closed.image, 'att_mine_0001', reviewer())).status).toBe(404);
+  });
+
+  it('serves an image to the team and to reviewers who may see its comment', async () => {
+    const { image, call } = setup();
+    const c = stored(by(MINE));
+    const elsewhere = stored({ ...by(OTHER), projectId: 'elsewhere' });
+    for (const x of [c, elsewhere]) await storage.upsert(x);
+    await put(image, c.id, 'att_00000001', reviewer());
+    await storage.putAttachment(elsewhere.id, 'att_elsewhere', PNG, { type: 'image/png', ext: 'png', width: 1, height: 1 });
+    for (const headers of [team, reviewer()]) {
+      const res = await get(image, 'att_00000001', headers);
+      expect(res.status).toBe(200);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(PNG);
+      expect(Object.fromEntries(res.headers)).toMatchObject({
+        'content-type': 'image/png', 'cache-control': 'private, max-age=3600', 'content-disposition': 'inline',
+        'x-content-type-options': 'nosniff', vary: expect.stringContaining('X-Grabby-Session'),
+      });
+    }
+    const blocked = await get(image, 'att_00000001', reviewer(OTHER));
+    const missing = await get(image, 'att_missing_0', reviewer(OTHER));
+    expect([blocked.status, await blocked.json()]).toEqual([404, await missing.json()]);
+    expect((await get(image, 'att_00000001', {})).status).toBe(401);
+    const open = setup(shared);
+    expect((await get(open.image, 'att_00000001', reviewer(OTHER))).status).toBe(200);
+    expect((await get(open.image, 'att_elsewhere', reviewer(OTHER))).status).toBe(404);
+
+    await call('DELETE', `/v1/comments/${c.id}`, reviewer());
+    expect((await get(image, 'att_00000001', team)).status).toBe(404);
+  });
+
+  it('limits uploads per address', async () => {
+    const { image } = setup();
+    const c = stored(by(MINE));
+    await storage.upsert(c);
+    for (let i = 0; i < 20; i++) expect(await put(image, c.id, 'att_00000001', reviewer())).toBe(200);
+    expect(await put(image, c.id, 'att_00000001', reviewer())).toBe(429);
   });
 });
 

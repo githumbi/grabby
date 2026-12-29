@@ -5,8 +5,8 @@ export const PK = 'pk_testtesttesttest';
 export const SK = 'sk_admintokenadmintokenadmin';
 
 const bytes = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
-export const WEBP = new Uint8Array([...bytes('RIFF'), 0, 0, 0, 0, ...bytes('WEBPVP8 '), ...new Array(20).fill(0)]);
-export const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...new Array(16).fill(0)]);
+export const WEBP = new Uint8Array([...bytes('RIFF'), 0, 0, 0, 0, ...bytes('WEBPVP8 '), ...new Array(7).fill(0), 0x9d, 0x01, 0x2a, 7, 0, 8, 0, ...new Array(6).fill(0)]);
+export const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, ...bytes('IHDR'), 0, 0, 0, 10, 0, 0, 0, 5]);
 
 let seq = 0;
 export function incoming(overrides: Record<string, unknown> = {}) {

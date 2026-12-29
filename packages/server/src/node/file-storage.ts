@@ -35,6 +35,12 @@ export class FileStorage implements Storage {
     return c ? this.store.readScreenshot(c) : null;
   }
 
+  putAttachment(commentId: string, aid: string, data: Uint8Array, meta: ScreenshotMeta, replyId?: string) {
+    return this.store.saveAttachment(commentId, aid, Buffer.from(data.buffer, data.byteOffset, data.byteLength), meta, replyId);
+  }
+
+  getAttachment(aid: string) { return this.store.readAttachment(aid); }
+
   private load(): Record<string, string> {
     if (!this.settings) {
       try {

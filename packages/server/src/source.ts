@@ -1,7 +1,7 @@
 import type { CommentStore, StoredComment, ListFilter } from './store';
 import { trimTrailingSlashes } from './config';
 import { randomToken } from './core/crypto';
-import { MAX_REPLIES, parseReplyPayload } from './core/validate';
+import { MAX_REPLIES, parseReplyPayload, sniffImage } from './core/validate';
 
 export type SourceComment = Omit<StoredComment, 'screenshotFile'>;
 
@@ -11,6 +11,8 @@ export interface CommentSource {
   list(filter?: ListFilter): Promise<SourceComment[]>;
   get(id: string): Promise<SourceComment | null>;
   screenshot(id: string): Promise<{ data: Buffer; type: string } | null>;
+  /** An image attached to a comment or reply. */
+  attachment(aid: string): Promise<{ data: Buffer; type: string } | null>;
   /** Answers in a comment's thread, as the team; null when the comment is gone. */
   reply(id: string, text: string, name?: string): Promise<SourceComment | null>;
   setStatus(ids: string[], status: 'open' | 'resolved'): Promise<number>;
@@ -50,6 +52,12 @@ export class LocalSource implements CommentSource {
     if (!data || !c?.screenshotFile) return null;
     const ext = c.screenshotFile.split('.').pop();
     return { data, type: ext === 'png' ? 'image/png' : ext === 'jpg' ? 'image/jpeg' : 'image/webp' };
+  }
+
+  async attachment(aid: string) {
+    const data = (await this.store.readAttachment(aid))?.data;
+    const type = data && sniffImage(data)?.type;
+    return data && type ? { data, type } : null;
   }
 
   /** Absolute path of a comment's screenshot, which local agents can open directly. */
@@ -126,8 +134,16 @@ export class RemoteSource implements CommentSource {
     return ((await res.json()) as { comment: SourceComment }).comment;
   }
 
-  async screenshot(id: string) {
-    const res = await this.request(`/v1/screenshots/${encodeURIComponent(id)}`);
+  screenshot(id: string) {
+    return this.image(`/v1/screenshots/${encodeURIComponent(id)}`);
+  }
+
+  attachment(aid: string) {
+    return this.image(`/v1/attachments/${encodeURIComponent(aid)}`);
+  }
+
+  private async image(path: string) {
+    const res = await this.request(path);
     if (!res.ok) return null;
     return { data: Buffer.from(await res.arrayBuffer()), type: res.headers.get('content-type') ?? 'image/webp' };
   }

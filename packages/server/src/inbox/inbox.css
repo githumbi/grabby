@@ -52,6 +52,11 @@ main { max-width: 960px; margin: 0 auto; padding: 16px; display: grid; gap: 12px
 .role { background: var(--chip); border-radius: 5px; padding: 1px 6px; font-size: 12px; font-weight: 600; }
 .role.team { background: color-mix(in srgb, var(--accent) 14%, var(--chip)); color: var(--text); }
 .reply-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.images { display: flex; flex-wrap: wrap; gap: 8px; }
+.reply .images { margin-top: 6px; }
+.image { width: 96px; height: 72px; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; background: var(--chip); border: 1px solid var(--line); border-radius: 8px; color: var(--muted); font-size: 12px; }
+.image[href]:hover { border-color: var(--muted); }
+.image img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .reply-box { display: flex; gap: 8px; align-items: flex-end; }
 .reply-box textarea { flex: 1; min-width: 0; min-height: 38px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; resize: vertical; field-sizing: content; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }

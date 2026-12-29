@@ -64,6 +64,17 @@ describe('numbered markers', () => {
     expect(api.getComments().find((c) => c.comment === 'Bigger heading')!.pin).toEqual({ x: 0.25, y: 0.25 });
   });
 
+  it('places a marker at once on a page that has only just loaded', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(5);
+    try {
+      await comment(document.getElementById('title')!, 'Bigger heading', { x: 60, y: 30 });
+      expect(markers()[0].hidden).toBe(false);
+      expect(markers()[0].style.transform).toBe('translate(49px, 19px)');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('clicking a marker opens the comment for editing, with Save and Delete', async () => {
     await comment(document.getElementById('buy')!, 'Make it green');
     markers()[0].click();

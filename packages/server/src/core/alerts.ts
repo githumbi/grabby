@@ -142,11 +142,18 @@ export async function scheduleAlert(opts: {
   opts.waitUntil((async () => {
     try {
       if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
-      const last = Number(await opts.storage.getSetting(LAST_SENT)) || now - 5000;
-      const fresh = (await opts.storage.list({ status: 'all', since: last + 1 })).filter((c) => c.receivedAt > last);
+      // "<time> <id> <id>…": the newest comment alerted, and every one alerted
+      // from that same millisecond, so another saved in it still gets its alert.
+      // Before 0.8 it held only the time; that millisecond then counts as done.
+      const [at, ...sent] = (await opts.storage.getSetting(LAST_SENT))?.split(' ') ?? [];
+      const last = Number(at) || now - 5000;
+      const fresh = (await opts.storage.list({ status: 'all', since: last }))
+        .filter((c) => c.receivedAt > last || (sent.length > 0 && !sent.includes(c.id)));
       if (fresh.length) {
         await sendAlerts(targets, fresh, opts.inbox, opts.log, opts.email);
-        await opts.storage.setSetting(LAST_SENT, String(Math.max(...fresh.map((c) => c.receivedAt))));
+        const newest = Math.max(...fresh.map((c) => c.receivedAt));
+        const ids = fresh.filter((c) => c.receivedAt === newest).map((c) => c.id);
+        await opts.storage.setSetting(LAST_SENT, [newest, ...(newest === last ? sent : []), ...ids].join(' '));
       }
     } finally {
       await opts.storage.setSetting(PENDING, null);

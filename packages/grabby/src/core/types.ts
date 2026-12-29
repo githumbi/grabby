@@ -52,6 +52,17 @@ export interface CommentAuthor {
   email?: string;
 }
 
+/** An image the author attached to a comment or a reply. Recorded by the collector when it is uploaded. */
+export interface GrabbyAttachment {
+  id: string;
+  /** image/webp, image/png or image/jpeg, as the collector identified it. */
+  type: string;
+  width: number;
+  height: number;
+  /** Browser-only: the image's key in this browser's IndexedDB until it is uploaded. Never sent. */
+  localId?: string;
+}
+
 /** One reply in a comment's thread, from the team or from the reviewer who wrote the comment. */
 export interface GrabbyReply {
   id: string;
@@ -63,6 +74,8 @@ export interface GrabbyReply {
     /** Public ref of the reviewer's browser (not its key), so their own replies can read "You". */
     ref?: string;
   };
+  /** Images attached to this reply. */
+  attachments?: GrabbyAttachment[];
 }
 
 export interface PageInfo {
@@ -100,6 +113,8 @@ export interface GrabbyComment {
    * marker comes back in the same spot; never exported.
    */
   pin?: { x: number; y: number };
+  /** Images the author attached to the comment. */
+  attachments?: GrabbyAttachment[];
   /** The thread under this comment, oldest first. Written by the collector. */
   replies?: GrabbyReply[];
   /** The reviewer marked it done ("client approved"). It stays open until the team closes it. Written by the collector. */

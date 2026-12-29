@@ -221,3 +221,40 @@ export function sniffImage(bytes: Uint8Array): { type: string; ext: string } | n
   const match = IMAGE_SIGNATURES.find((s) => s.test(bytes));
   return match ? { type: match.type, ext: match.ext } : null;
 }
+
+/** Longest side of a stored image. The toolbar sends 1600 at most. */
+export const MAX_IMAGE_SIDE = 4096;
+
+/** An image's size in pixels from its own header, or null when that can't be read. */
+function imageSize(b: Uint8Array): [number, number] | null {
+  const at = (i: number) => b[i] ?? 0;
+  const be16 = (i: number) => at(i) * 256 + at(i + 1);
+  const le16 = (i: number) => at(i) + at(i + 1) * 256;
+  if (at(0) === 0x89) return ascii(b, 12, 16) === 'IHDR' ? [be16(16) * 65536 + be16(18), be16(20) * 65536 + be16(22)] : null;
+  if (at(0) === 0xff) {
+    // Segment by segment to the frame header; anything out of order is refused.
+    for (let i = 2; i + 9 < b.length && at(i) === 0xff;) {
+      const marker = at(i + 1);
+      if (marker === 0xff) { i += 1; continue; }
+      if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xda)) return null;
+      if (marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return [be16(i + 7), be16(i + 5)];
+      i += 2 + be16(i + 2);
+    }
+    return null;
+  }
+  switch (ascii(b, 12, 16)) {
+    case 'VP8 ': return at(23) === 0x9d && at(24) === 0x01 && at(25) === 0x2a ? [le16(26) & 0x3fff, le16(28) & 0x3fff] : null;
+    case 'VP8L': return at(20) === 0x2f ? [(le16(21) & 0x3fff) + 1, ((le16(22) >> 6) | ((at(24) & 0x0f) << 10)) + 1] : null;
+    case 'VP8X': return [le16(24) + at(26) * 65536 + 1, le16(27) + at(29) * 65536 + 1];
+    default: return null;
+  }
+}
+
+/**
+ * sniffImage, for an upload: also refuses an image whose header gives no size
+ * or a huge one, since a small file can take gigabytes to show.
+ */
+export function uploadedImage(bytes: Uint8Array): { type: string; ext: string } | null {
+  const image = sniffImage(bytes);
+  return image && imageSize(bytes)?.every((n) => n > 0 && n <= MAX_IMAGE_SIDE) ? image : null;
+}

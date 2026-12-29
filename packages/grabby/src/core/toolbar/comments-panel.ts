@@ -14,6 +14,13 @@ const STYLE_ID = 'comments-panel';
 /** The chosen tab, for this tab session. */
 const TAB_KEY = 'grabby:v1:tab';
 
+type Tab = 'open' | 'replies' | 'done';
+
+const EMPTY: Record<Tab, string> = { open: 'No open comments', replies: 'No replies yet', done: 'Nothing done yet' };
+
+/** Not marked done by the team; one the client approved is still open. */
+export const isOpen = (c: GrabbyComment) => c.status !== 'resolved';
+
 export interface CommentsPanel {
   show(comments: GrabbyComment[]): void;
   /** Re-renders with fresh data if the panel is open. */
@@ -46,12 +53,10 @@ export interface CommentsPanelOptions {
   showSync?: boolean;
   /** "Jane", "anonymous", or null when identity isn't used. */
   identityLabel?: () => string | null;
-  /** Threads are on: two tabs, and a row opens its thread and shows its last reply and Done. */
+  /** Threads are on: three tabs, and a row opens its thread and shows its last reply and Done. */
   threads?: () => boolean;
   /** The viewer is the site's team. */
   team?: () => boolean;
-  /** The viewer sees everyone's comments (the team, or a site with shared comments). */
-  everyone?: () => boolean;
   /** Has a reply the viewer hasn't opened. */
   isUnread?: (comment: GrabbyComment) => boolean;
   /** Who wrote a reply, as the viewer should read it. */
@@ -195,8 +200,11 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
   let visible = false;
   let objectUrls: string[] = [];
   let shown: GrabbyComment[] = [];
-  let repliesTab = false;
-  try { repliesTab = sessionStorage.getItem(TAB_KEY) === 'replies'; } catch { /* private mode */ }
+  let tab: Tab = 'open';
+  try {
+    const saved = sessionStorage.getItem(TAB_KEY);
+    if (saved === 'replies' || saved === 'done') tab = saved;
+  } catch { /* private mode */ }
 
   function ensurePanel(): HTMLDivElement {
     if (panel?.isConnected) return panel;
@@ -261,11 +269,13 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
       meta.push(h('span', { class: `grabby-sync grabby-sync-${comment.sync}` }, SYNC_LABEL[comment.sync] ?? comment.sync));
     }
 
+    const images = comment.attachments?.length;
+    if (images) meta.push(document.createTextNode(` · ${images} image${images === 1 ? '' : 's'}`));
+
     let who: HTMLElement | null = null;
     let reply: HTMLElement | null = null;
     if (threads) {
-      // To the reviewer who approved it, it is simply done.
-      const state = resolved || (comment.approved && !options.team?.()) ? 'Done' : comment.approved ? 'Client approved' : null;
+      const state = resolved ? 'Done' : comment.approved ? 'Client approved' : null;
       who = h('div', { class: 'grabby-row-who' },
         h('strong', null, mine ? 'You' : authorLabel(comment.author)), ` · ${when}`,
         state && ' · ', state && h('span', { class: 'grabby-row-done' }, state),
@@ -314,21 +324,23 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
     return el;
   }
 
-  /** "All feedback" and "With replies". */
-  function tabs(count: number, unread: number): HTMLElement {
-    const tab = (replies: boolean, label: string, ...more: (HTMLElement | false)[]) => h('button', {
-      type: 'button', role: 'tab', 'aria-selected': String(replies === repliesTab), 'data-grabby-tab': replies ? 'replies' : 'all',
+  /** "Open", "With replies" and "Done". */
+  function tabs(all: GrabbyComment[]): HTMLElement {
+    const button = (id: Tab, label: string, count: number, cls = 'grabby-panel-count') => h('button', {
+      type: 'button', role: 'tab', 'aria-selected': String(id === tab), 'data-grabby-tab': id,
       onclick: (e: Event) => {
         e.stopPropagation();
-        repliesTab = replies;
-        try { sessionStorage.setItem(TAB_KEY, replies ? 'replies' : 'all'); } catch { /* private mode */ }
+        tab = id;
+        try { sessionStorage.setItem(TAB_KEY, id); } catch { /* private mode */ }
         render(shown);
         panel?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
       },
-    }, `${label} `, ...more);
+    }, `${label} `, (id !== 'replies' || count > 0) && h('span', { class: cls }, String(count)));
+    const open = all.filter(isOpen).length;
     return h('div', { class: 'grabby-panel-tabs', role: 'tablist' },
-      tab(false, options.everyone?.() ? 'All feedback' : 'Your feedback', h('span', { class: 'grabby-panel-count' }, String(count))),
-      tab(true, 'With replies', unread > 0 && h('span', { class: 'grabby-panel-unread' }, String(unread))),
+      button('open', 'Open', open),
+      button('replies', 'With replies', all.filter((c) => options.isUnread?.(c)).length, 'grabby-panel-unread'),
+      button('done', 'Done', all.length - open),
     );
   }
 
@@ -337,14 +349,15 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
     const el = ensurePanel();
     revokeThumbs();
     const threads = live && options.threads?.() === true;
-    const withReplies = threads && repliesTab;
     const newest = (c: GrabbyComment) => c.replies!.at(-1)!.createdAt;
-    const comments = withReplies ? all.filter((c) => c.replies?.length).sort((a, b) => newest(b) - newest(a)) : all;
+    const comments = !threads ? all
+      : tab === 'replies' ? all.filter((c) => c.replies?.length).sort((a, b) => newest(b) - newest(a))
+        : all.filter((c) => isOpen(c) === (tab === 'open'));
     const n = comments.length;
     const sessions = new Set(comments.map((c) => (c.author.anonymous ? c.author.sessionId : c.author.name)));
     const showAuthors = sessions.size > 1 || comments.some((c) => !c.author.anonymous);
 
-    const header = threads ? tabs(all.length, all.filter((c) => options.isUnread?.(c)).length) : h('div', { class: 'grabby-panel-header' },
+    const header = threads ? tabs(all) : h('div', { class: 'grabby-panel-header' },
       h('span', { class: 'grabby-panel-title' }, live ? 'Your feedback' : 'Comments', h('span', { class: 'grabby-panel-count' }, String(n))),
       n > 0 && !live ? h('button', {
         type: 'button',
@@ -356,8 +369,8 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
 
     const list = n === 0
       ? h('div', { class: 'grabby-panel-empty' },
-        h('strong', null, withReplies ? 'No replies yet' : live ? 'Nothing sent yet' : 'No comments yet'),
-        withReplies ? null : live
+        h('strong', null, threads ? EMPTY[tab] : live ? 'Nothing sent yet' : 'No comments yet'),
+        threads ? null : live
           ? 'Click Comment, then click the part of the page you want to talk about.'
           : 'Click the hand icon (or press Alt+G), then click anything on the page to comment on it.')
       : h('div', { class: 'grabby-panel-list' }, ...comments.map((c) => row(c, showAuthors)));
