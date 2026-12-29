@@ -220,6 +220,8 @@ export function createMarkers(deps: MarkersDeps): Markers {
   }
 
   function createEntry(comment: GrabbyComment): Entry {
+    // -Infinity, not 0: performance.now() counts from the page load, so 0 would read as
+    // "just looked" on a page younger than the retry interval and leave the marker out.
     const number = document.createElement('span');
     number.className = 'grabby-marker-num';
     const button = document.createElement('button');
@@ -227,7 +229,7 @@ export function createMarkers(deps: MarkersDeps): Markers {
     button.className = 'grabby-marker';
     button.dataset.grabbyMarker = comment.id;
     button.append(number, svgIcon(ICON_EDIT, 'grabby-marker-edit'));
-    const entry: Entry = { comment, button, number, element: null, lastLookup: 0, context: 'page', contextCheckedAt: -Infinity };
+    const entry: Entry = { comment, button, number, element: null, lastLookup: -Infinity, context: 'page', contextCheckedAt: -Infinity };
     button.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
