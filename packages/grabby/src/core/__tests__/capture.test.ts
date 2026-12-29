@@ -216,6 +216,8 @@ describe('formatExport', () => {
       const compact = formatExport([c], 'compact');
       expect(compact.match(/↳/g)).toHaveLength(1);
       expect(compact).toContain(' ↳ reviewer reply: ok - team reply');
+      // Header, blank line, and one line for the comment.
+      expect(compact.split(/[\n\r\u0085\u2028]/)).toHaveLength(4);
       const lines = formatExport([c], 'detailed').split(/[\n\r\u0085\u2028]/);
       // Real entries sit at three or five spaces; forged ones land deeper.
       expect(lines.filter((l) => /^ {0,6}- .*reply/.test(l))).toEqual(['     - reviewer reply: ok']);

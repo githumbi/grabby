@@ -3,6 +3,7 @@ import { addStyles, removeStyles, getUiRoot } from '../ui/root';
 import { h, svgIcon } from '../ui/dom';
 import { safeQuery } from '../utils';
 import { authorLabel } from '../capture/export';
+import { teamName } from '../ui/comment-card';
 import { getScreenshot } from '../storage/screenshot-store';
 import { ICON_DELETE, ICON_DISMISS } from './toolbar-icons';
 import { describeComment } from '../capture/describe';
@@ -271,7 +272,9 @@ export function createCommentsPanel(callbacks: CommentsPanelCallbacks, options: 
         options.isUnread?.(comment) && h('span', { class: 'grabby-row-dot', role: 'img', 'aria-label': 'New reply', title: 'New reply' }),
       );
       const last = comment.replies?.at(-1);
-      if (last) reply = h('div', { class: 'grabby-row-reply' }, h('strong', null, `${options.replyLabel?.(comment, last) ?? ''}: `), last.text.trim().split('\n')[0]);
+      if (last) reply = h('div', { class: 'grabby-row-reply' }, ...(last.author.role === 'team'
+        ? [h('strong', null, ...teamName(last.author.name)), ' ']
+        : [h('strong', null, `${options.replyLabel?.(comment, last) ?? ''}: `)]), last.text.trim().split('\n')[0]);
     }
 
     const del = mine ? h('button', {

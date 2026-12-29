@@ -30,13 +30,13 @@ const REPLY_MARK = '↳';
 
 const unmark = (text: string) => text.replaceAll(REPLY_MARK, '->');
 
-/** A name on one line. Names are user text, and stored ones may predate the collector's own cleaning. */
-function cleanName(name: string | null): string {
-  return unmark((name ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim());
+/** User text on one line: names everywhere (stored ones may predate the collector's own cleaning), everything in compact output. */
+function oneLine(text: string | null): string {
+  return unmark((text ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim());
 }
 
 export function authorLabel(a: CommentAuthor): string {
-  const name = a.anonymous ? '' : cleanName(a.name);
+  const name = a.anonymous ? '' : oneLine(a.name);
   if (name) return name;
   return `Anonymous ${a.sessionId.replace(/^pub_|-/g, '').slice(0, 4)}`;
 }
@@ -112,14 +112,14 @@ function compactLine(c: GrabbyComment, i: number, ctx: Context): string {
   const approved = c.approved ? ' (client approved)' : '';
   const route = ctx.showRoutes ? ` [${c.page.route}]` : '';
   const id = ctx.showIds ? ` [id ${c.id}]` : '';
-  const thread = (c.replies ?? []).map((r) => ` ${REPLY_MARK} ${replyWho(r)}: ${unmark(r.text.replace(/[\s\u0085]+/g, ' '))}`).join('');
-  return `${i}. ${unmark(`${parts}${route} — ${indent(c.comment, '   ')}`)}${who}${approved}${id}${thread}`;
+  const thread = (c.replies ?? []).map((r) => ` ${REPLY_MARK} ${replyWho(r)}: ${oneLine(r.text)}`).join('');
+  return `${i}. ${unmark(`${parts}${route}`)} — ${oneLine(c.comment)}${who}${approved}${id}${thread}`;
 }
 
 /** Who wrote a reply. The role comes from the collector and goes first, where a name can't imitate it. */
 function replyWho(r: GrabbyReply): string {
   const role = r.author.role === 'team' ? 'team' : 'reviewer';
-  const name = cleanName(r.author.name);
+  const name = oneLine(r.author.name);
   return `${role} reply${name ? ` from ${name}` : ''}`;
 }
 

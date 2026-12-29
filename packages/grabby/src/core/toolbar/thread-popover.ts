@@ -1,6 +1,6 @@
 import { addStyles, hasStyles, removeStyles, getUiRoot, deepActiveElement, isEditableElement } from '../ui/root';
 import { h, paths, svgIcon, type IconSpec } from '../ui/dom';
-import { avatar, card, cardFloor, composer, message, type Composer } from '../ui/comment-card';
+import { avatar, card, cardFloor, composer, message, teamName, type Composer } from '../ui/comment-card';
 import { authorLabel } from '../capture/export';
 import type { GrabbyComment, GrabbyReply } from '../types';
 import { formatRelativeTime } from './comments-panel';
@@ -140,7 +140,7 @@ export function createThreadPopover(callbacks: ThreadPopoverCallbacks): ThreadPo
   function item(r: GrabbyReply, v: ThreadView): HTMLElement {
     const label = v.replyLabel(r);
     const name = label === 'You' ? v.me : r.author.name ?? (r.author.role === 'team' ? 'Team' : null);
-    return message(name, label, formatRelativeTime(r.createdAt), r.text);
+    return message(name, r.author.role === 'team' ? teamName(r.author.name) : label, formatRelativeTime(r.createdAt), r.text);
   }
 
   async function sendReply(): Promise<void> {

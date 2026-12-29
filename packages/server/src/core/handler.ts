@@ -367,7 +367,12 @@ export function createHandler(config: CollectorConfig, deps: HandlerDeps): Reque
     if (!comment || !reaches(who, comment)) return json(404, { error: 'No such comment' });
     // A retry keeps the first approval's time and name.
     if (Boolean(comment.approved) === parsed.approved) return json(200, { ok: true, comment: await reviewerView(comment, who) });
-    const saved = await storage.setApproved(comment.id, parsed.approved ? { at: Date.now(), by: parsed.name ?? cleanName(comment.author.name) } : null);
+    const own = owns(who, comment);
+    const saved = await storage.setApproved(comment.id, parsed.approved ? {
+      at: Date.now(),
+      by: parsed.name ?? (own ? cleanName(comment.author.name) : null),
+      ref: await publicRef(own ? comment.author.sessionId : who.sessions[0]),
+    } : null);
     if (!saved) return json(404, { error: 'No such comment' });
     log(`[grabby] ${parsed.approved ? 'approved' : 'approval withdrawn'} on ${forLog(saved.page.route)}`);
     return json(200, { ok: true, comment: await reviewerView(saved, who) });

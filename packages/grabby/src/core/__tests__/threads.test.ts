@@ -463,7 +463,7 @@ describe('comment threads', () => {
     beforeEach(() => { sharing = { shared: true, me: ['pub_mine'] }; });
 
     it('shows everyone\'s comments, with Edit and Delete only on their own', async () => {
-      onServer = [serverComment(), theirs()];
+      onServer = [serverComment(), theirs({ createdAt: at - 90_000_000 })];
       start();
       await wait();
       expect(api.getComments().map((c) => c.id)).toEqual(['cmt_11111111']); // the rest stays in memory
@@ -496,6 +496,17 @@ describe('comment threads', () => {
       expect(queryUi('#__grabby-thread__ input')).toBeNull();
       const who = [...thread()!.querySelectorAll('.grabby-th-list .grabby-msg-who')].map((e) => e.firstChild!.textContent);
       expect(who).toEqual(['Zawadi', 'You']);
+    });
+
+    it('tags team replies, so a reviewer named "Team" or like a team member does not read as one', async () => {
+      const said = (n: number, name: string | null, role: 'team' | 'reviewer') => ({ id: `rpl_0000000${n}`, createdAt: n, text: 'Ok', author: { name, role, ...(role === 'reviewer' ? { ref: 'pub_other' } : {}) } });
+      const names = () => [...thread()!.querySelectorAll('.grabby-th-list .grabby-msg-who')].map((e) => [e.firstChild!.textContent!.trim(), !!e.querySelector('.grabby-team')]);
+      onServer = [theirs({ replies: [said(1, 'Sam', 'team'), said(2, null, 'team'), said(3, 'Sam', 'reviewer'), said(4, 'Team', 'reviewer')] })];
+      start();
+      await wait();
+      marker('cmt_22222222')!.click();
+      expect(names()).toEqual([['Sam', true], ['', true], ['Sam', false], ['Team', false]]);
+      expect(thread()!.querySelector('.grabby-team')!.textContent).toBe('Team');
     });
 
     it('does not bring back a comment that is being deleted as someone else\'s', async () => {
@@ -533,7 +544,7 @@ describe('comment threads', () => {
       tab('replies')!.click();
       expect(tab('replies')!.getAttribute('aria-selected')).toBe('true');
       expect(rows().map((r) => r.dataset.grabbyCommentId)).toEqual(['cmt_22222222', 'cmt_11111111']);
-      expect(rows().map((r) => r.querySelector('.grabby-row-reply')!.textContent)).toEqual(['You: Twice', 'Sam: Which green?']);
+      expect(rows().map((r) => r.querySelector('.grabby-row-reply')!.textContent)).toEqual(['You: Twice', 'Sam Team Which green?']);
       expect(rows().map((r) => !!r.querySelector('.grabby-row-dot'))).toEqual([false, true]);
 
       marker('cmt_11111111')!.click();

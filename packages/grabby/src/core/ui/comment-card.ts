@@ -88,12 +88,22 @@ export function avatar(name: string | null | undefined): HTMLElement {
   }, initial ?? '?');
 }
 
+/**
+ * A team member's name with a "Team" tag, or the tag alone. Anyone can call
+ * themselves "Team"; the tag goes by the role the collector gave the reply.
+ */
+export function teamName(name: string | null): Array<string | HTMLElement> {
+  return [name ? `${name} ` : '', h('span', {
+    class: 'grabby-team', style: { font: `500 11px/16px ${FONT}`, padding: '0 5px', borderRadius: '4px', background: 'rgba(128, 128, 128, .18)' },
+  }, 'Team')];
+}
+
 /** One comment or reply: who, when and what they said. `label` is shown, `name` picks the avatar. */
-export function message(name: string | null, label: string, when: string, text: string, ...more: HTMLElement[]): HTMLElement {
+export function message(name: string | null, label: string | Array<string | HTMLElement>, when: string, text: string, ...more: HTMLElement[]): HTMLElement {
   return h('div', { class: 'grabby-msg' },
     avatar(name),
     h('div', { class: 'grabby-msg-body' },
-      h('div', { class: 'grabby-msg-who' }, label, h('span', { class: 'grabby-msg-soft' }, when)),
+      h('div', { class: 'grabby-msg-who' }, ...[label].flat(), h('span', { class: 'grabby-msg-soft' }, when)),
       h('div', { class: 'grabby-msg-text' }, text),
       ...more,
     ),

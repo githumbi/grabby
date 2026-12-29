@@ -147,7 +147,7 @@ describe('POST /v1/comments/:id/replies', () => {
     expect(ok.body.comment).toMatchObject({ status: 'open', replies: [{ text: 'The blue one', author: { name: 'Jane', role: 'reviewer' } }] });
     expect(ok.body.comment).not.toHaveProperty('projectId');
     expect(sent.map((m) => m.to)).toEqual(['owner@example.com']);
-    expect(sent[0].subject).toBe('Jane replied on /pricing');
+    expect(sent[0].subject).toBe('Reviewer Jane replied on /pricing');
     expect(sent[0].text).toContain(`${SITE}/pricing?grabby=${PK}#grabby-c=${c.id}\n`);
     expect(sent[0].text).toContain(`https://collector.example/inbox#c=${c.id}`);
     expect(sent[0].text).not.toContain(MINE);
@@ -231,19 +231,19 @@ describe('shared comments', () => {
         posts.length = 0;
         const ref = await publicRef(session);
         await sendReplyAlerts({ ...alerts, email: 'owner@example.com' }, c, { id: 'rep_00000001', createdAt: 1, text: 'hi', author: { name: null, role: 'reviewer', ref } }, null, log, mail);
-        return { ref, slack: posts[0], webhook: JSON.parse(posts[1]).reply.author, mail: sent.at(-1)! };
+        return { ref, slack: posts[0], webhook: JSON.parse(posts[1]).reply, mail: sent.at(-1)! };
       };
       const author = `Anonymous ${OTHER.slice(0, 4)}`;
 
       const other = await answer(MINE);
       const label = `Anonymous ${other.ref.slice(4, 8)}`;
-      expect(other.webhook).toBe(label);
-      expect(other.slack).toContain(`*${label} replied*`);
-      expect(other.mail.subject).toBe(`${label} replied on /pricing`);
+      expect(other.webhook).toMatchObject({ role: 'reviewer', author: label });
+      expect(other.slack).toContain(`*Reviewer ${label} replied*`);
+      expect(other.mail.subject).toBe(`Reviewer ${label} replied on /pricing`);
       expect(other.mail.text).toContain(`${author}'s comment`);
 
       const own = await answer(OTHER);
-      expect(own.webhook).toBe(author);
+      expect(own.webhook).toMatchObject({ author });
       expect(own.mail.text).toContain('Their comment');
     } finally {
       vi.unstubAllGlobals();
@@ -262,7 +262,7 @@ describe('shared comments', () => {
     const res = await reply(theirs.id, reviewer(), { name: ` ${'S'.repeat(90)}` });
     expect(res.body.comment).toMatchObject({ status: 'open', replies: [{ author: { name: 'S'.repeat(79), role: 'reviewer', ref } }] });
     await reply(theirs.id, reviewer(), { id: 'rep_00000002', name: 'Sam' });
-    expect(sent.at(-1)?.subject).toBe('Sam replied on /pricing');
+    expect(sent.at(-1)?.subject).toBe('Reviewer Sam replied on /pricing');
     // On their own comment the name stays, and the ref is the session that wrote it.
     const own = await reply(mine.id, reviewer(`${OTHER},${MINE}`), { name: 'Someone else' });
     expect(own.body.comment.replies[0].author).toEqual({ name: 'Jane', role: 'reviewer', ref });
@@ -306,6 +306,19 @@ describe('POST /v1/comments/:id/approval', () => {
     const open = setup({ sharedThreads: true });
     expect((await approve(open.call, elsewhere.id, reviewer())).status).toBe(404);
     expect((await approve(open.call, theirs.id, reviewer(), { approved: true, name: 'Sam' })).body.comment).toMatchObject({ approved: { by: 'Sam' } });
+  });
+
+  it('credits the author only with their own approval, and keeps the approver\'s ref', async () => {
+    const { call } = setup({ sharedThreads: true });
+    const theirs = stored(by(OTHER));
+    const mine = stored(by(MINE));
+    for (const c of [theirs, mine]) await storage.upsert(c);
+    const ref = await publicRef(MINE);
+    await approve(call, theirs.id, reviewer());
+    expect((await storage.get(theirs.id))?.approved).toEqual({ at: expect.any(Number), by: null, ref });
+    // Their own session counts wherever it is in the list.
+    await approve(call, mine.id, reviewer(`sess_cccccccccccc,${MINE}`));
+    expect((await storage.get(mine.id))?.approved).toEqual({ at: expect.any(Number), by: 'Jane', ref });
   });
 
   it('is for reviewers, with a valid body', async () => {

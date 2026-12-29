@@ -103,7 +103,13 @@ export interface GrabbyComment {
   /** The thread under this comment, oldest first. Written by the collector. */
   replies?: GrabbyReply[];
   /** The reviewer marked it done ("client approved"). It stays open until the team closes it. Written by the collector. */
-  approved?: { at: number; by: string | null };
+  approved?: {
+    at: number;
+    /** Null when someone other than the comment's author approved without giving a name. */
+    by: string | null;
+    /** Public ref of the approver's browser, as on replies. */
+    ref?: string;
+  };
   /**
    * A comment on several elements at once (drag across them, or ⌘/Ctrl-click
    * each). `target` is then the smallest element containing them all.

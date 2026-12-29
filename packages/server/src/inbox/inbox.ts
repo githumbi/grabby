@@ -1,6 +1,6 @@
-import { authorLabel, estimateTokens, formatExport, type GrabbyComment } from '@githumbi/grabby/export';
+import { authorLabel, estimateTokens, formatExport, type GrabbyComment, type GrabbyReply } from '@githumbi/grabby/export';
 import { publicRef } from '../core/crypto';
-import { replyLabel } from '../core/reply-label';
+import { replyBy } from '../core/reply-label';
 import { clear, h } from './dom';
 
 /*
@@ -154,10 +154,14 @@ function thread(c: Comment): HTMLElement {
     onKeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void sendReply(c, send); },
   });
   box.value = drafts.get(c.id)?.text ?? '';
+  const by = (r: GrabbyReply) => {
+    const { role, name } = replyBy(c, r, refs.get(c.author.sessionId));
+    return h('span', null, name && h('strong', null, `${name} `), h('span', { class: `role ${role.toLowerCase()}` }, role));
+  };
   return h('div', { class: 'thread' },
     ...(c.replies ?? []).map((r) => h('div', { class: 'reply' },
       h('div', { class: 'meta' },
-        h('strong', null, replyLabel(c, r, refs.get(c.author.sessionId))),
+        by(r),
         h('span', { title: new Date(r.createdAt).toLocaleString() }, timeAgo(r.createdAt)),
       ),
       h('div', { class: 'reply-text' }, r.text),
