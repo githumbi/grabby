@@ -116,9 +116,12 @@ export function createOutbox(deps: OutboxDeps): Outbox {
 
   /** Strips what only makes sense in this browser before it leaves. */
   function wireShape(c: GrabbyComment) {
-    const { screenshot: _shot, sync: _sync, pin: _pin, ...rest } = c as GrabbyComment & { sync?: unknown };
-    void _shot; void _sync; void _pin;
-    return rest;
+    // The pin goes along, so the marker comes back in the same spot on a later
+    // visit. Replies, status and approval belong to the collector; an email
+    // saved by an earlier version stays here.
+    const { screenshot: _shot, sync: _sync, replies: _replies, status: _status, approved: _approved, ...rest } = c;
+    void _shot; void _sync; void _replies; void _status; void _approved;
+    return { ...rest, author: { ...rest.author, email: undefined } };
   }
 
   function postComment(comment: GrabbyComment): Promise<Response> {

@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { configFromEnv } from '../core/config';
 import { initConfig, loadConfig } from '../config';
 
 describe('loadConfig host', () => {
@@ -17,6 +18,12 @@ describe('loadConfig host', () => {
     expect(onDisk.port).toBeUndefined();
     expect(loadConfig({ dataDir, public: true }).host).toBe('0.0.0.0');
     expect(loadConfig({ dataDir }).host).toBe('127.0.0.1');
+  });
+
+  it('shares comments between reviewers only when asked', () => {
+    expect(configFromEnv({}).sharedThreads).toBe(false);
+    expect(configFromEnv({ GRABBY_SHARED_THREADS: '1' }).sharedThreads).toBe(true);
+    expect(configFromEnv({ GRABBY_SHARED_THREADS: '0' }, { sharedThreads: true }).sharedThreads).toBe(false);
   });
 
   it('treats a loopback host saved by older versions as the default when public', () => {

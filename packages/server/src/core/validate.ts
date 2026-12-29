@@ -3,7 +3,7 @@
 import * as z from 'zod/mini';
 // Just English: z.locales.en() would bundle every language zod ships.
 import { en } from 'zod/locales';
-import type { GrabbyComment } from '@githumbi/grabby/export';
+import type { GrabbyComment, CommentAuthor } from '@githumbi/grabby/export';
 
 // Readable messages ("Too big: expected string to have <=5000 characters")
 // instead of mini's bare "Invalid input".
@@ -22,7 +22,19 @@ const MAX_SELECTOR = 500;
 const MAX_FACTS = 16;
 const MAX_STACK = 6;
 
-const ID = /^[A-Za-z0-9_-]{8,64}$/;
+/** Replies one comment's thread can hold. */
+export const MAX_REPLIES = 100;
+
+/** Shape of comment, reply and session ids. */
+export const ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+const EMAIL = /^[^\s@<>(),;:"'\\[\]\u0000-\u001f\u007f]+@[^\s@<>(),;:"'\\[\].\u0000-\u001f\u007f]+(\.[^\s@<>(),;:"'\\[\].\u0000-\u001f\u007f]+)+$/;
+
+/** One plain address, or undefined. Nothing that could smuggle in a second recipient or a header. */
+export function parseEmail(value: unknown): string | undefined {
+  const email = typeof value === 'string' && value.length <= 1000 ? value.trim() : '';
+  return email.length <= 254 && EMAIL.test(email) ? email : undefined;
+}
 
 const str = (max: number) => z.pipe(z.string(), z.transform((s: string) => s.slice(0, max)));
 const nullableStr = (max: number) => z.pipe(
@@ -78,6 +90,8 @@ const commentSchema = z.object({
     anonymous: z.boolean(),
     sessionId: z.string().check(z.regex(ID)),
     userId: nullableStr(120),
+    // A mistyped address must not cost the reviewer their comment.
+    email: z.pipe(z.optional(z.unknown()), z.transform(parseEmail)),
   }),
   page: z.object({
     route: str(MAX_TEXT),
@@ -101,6 +115,7 @@ const commentSchema = z.object({
   framework: z._default(z.optional(str(40)), 'HTML'),
   members: z.optional(z.array(memberSchema).check(z.maxLength(MAX_MEMBERS))),
   area: z.optional(z.object({ x: fraction, y: fraction, w: fraction, h: fraction })),
+  pin: z.optional(z.object({ x: fraction, y: fraction })),
 });
 
 export const payloadSchema = z.object({ comment: commentSchema });
@@ -118,19 +133,54 @@ export function parseCommentPayload(body: unknown):
   return { ok: true, comment: result.data.comment };
 }
 
+const replySchema = z.object({
+  reply: z.object({
+    id: z.string().check(z.regex(ID)),
+    text: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_COMMENT)),
+    name: nullableStr(80),
+  }),
+});
+
+export function parseReplyPayload(body: unknown):
+  | { ok: true; reply: { id: string; text: string; name: string | null } }
+  | { ok: false; error: string } {
+  const result = replySchema.safeParse(body);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    return { ok: false, error: `Invalid reply: ${issue.path.join('.') || 'body'} ${issue.message}` };
+  }
+  const { id, text, name } = result.data.reply;
+  return { ok: true, reply: { id, text, name: name?.trim() || null } };
+}
+
+const approvalSchema = z.object({ approved: z.boolean(), name: nullableStr(80) });
+
+export function parseApprovalPayload(body: unknown):
+  | { ok: true; approved: boolean; name: string | null }
+  | { ok: false; error: string } {
+  const result = approvalSchema.safeParse(body);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    return { ok: false, error: `Invalid approval: ${issue.path.join('.') || 'body'} ${issue.message}` };
+  }
+  return { ok: true, approved: result.data.approved, name: result.data.name?.trim() || null };
+}
+
 /** Rebuilds a stored comment from validated input; the server owns status and screenshot. */
 export function toStoredShape(c: IncomingComment): Omit<GrabbyComment, 'status' | 'screenshot'> {
+  const author: CommentAuthor = {
+    name: c.author.anonymous ? null : c.author.name,
+    anonymous: c.author.anonymous || !c.author.name,
+    sessionId: c.author.sessionId,
+    ...(c.author.userId ? { userId: c.author.userId } : {}),
+    ...(c.author.email ? { email: c.author.email } : {}),
+  };
   return {
     id: c.id,
     createdAt: c.createdAt,
     updatedAt: c.updatedAt ?? c.createdAt,
     comment: c.comment,
-    author: {
-      name: c.author.anonymous ? null : c.author.name,
-      anonymous: c.author.anonymous || !c.author.name,
-      sessionId: c.author.sessionId,
-      ...(c.author.userId ? { userId: c.author.userId } : {}),
-    },
+    author,
     page: { route: c.page.route, title: c.page.title, viewport: c.page.viewport },
     target: {
       kind: c.target.kind,
@@ -148,6 +198,7 @@ export function toStoredShape(c: IncomingComment): Omit<GrabbyComment, 'status' 
       ? { members: c.members.map((m) => ({ kind: m.kind, tag: m.tag.toLowerCase(), component: m.component, source: m.source, selector: m.selector, preview: m.preview, label: m.label })) }
       : {}),
     ...(c.area ? { area: { x: c.area.x, y: c.area.y, w: c.area.w, h: c.area.h } } : {}),
+    ...(c.pin ? { pin: { x: c.pin.x, y: c.pin.y } } : {}),
   };
 }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseCommentPayload, toStoredShape } from '../validate';
+import { parseCommentPayload, parseEmail, parseReplyPayload, toStoredShape } from '../validate';
 import { incoming } from './fixtures';
 
 const member = (selector: string) => ({
@@ -30,5 +30,33 @@ describe('multi-element and area comments', () => {
   it('stores an ordinary comment without them', () => {
     const parsed = parseCommentPayload({ comment: incoming() });
     expect(parsed.ok && 'members' in toStoredShape(parsed.comment)).toBe(false);
+  });
+});
+
+describe('emails, pins and replies', () => {
+  it('accepts one plain address and nothing that could address anyone else', () => {
+    expect(parseEmail('  jane@example.com ')).toBe('jane@example.com');
+    for (const bad of ['jane', 'jane@localhost', 'a@example.com, b@example.com', 'a@example.com\nBcc: b@example.com', 'Jane <jane@example.com>', 'a@b@example.com', `${'a'.repeat(250)}@example.com`, 5, null]) {
+      expect(parseEmail(bad), String(bad)).toBeUndefined();
+    }
+  });
+
+  it('drops a bad email but keeps the comment, and keeps a pin', () => {
+    const shape = (author: object, extra = {}) => {
+      const parsed = parseCommentPayload({ comment: incoming({ author: { ...incoming().author, ...author }, ...extra }) });
+      if (!parsed.ok) throw new Error(parsed.error);
+      return toStoredShape(parsed.comment);
+    };
+    expect(shape({ email: 'jane@example.com' }, { pin: { x: 0.5, y: 1 } })).toMatchObject({ author: { email: 'jane@example.com' }, pin: { x: 0.5, y: 1 } });
+    expect('email' in shape({ email: 'nope' }).author).toBe(false);
+    expect('email' in shape({ email: { a: 1 } }).author).toBe(false);
+    expect(parseCommentPayload({ comment: incoming({ pin: { x: 2, y: 0 } }) }).ok).toBe(false);
+  });
+
+  it('caps a reply and rebuilds it', () => {
+    expect(parseReplyPayload({ reply: { id: 'rep_00000001', text: ' hi ', name: ' ', extra: 1 } })).toEqual({ ok: true, reply: { id: 'rep_00000001', text: 'hi', name: null } });
+    for (const reply of [{ id: '../x', text: 'hi' }, { id: 'rep_00000001', text: '  ' }, { id: 'rep_00000001', text: 'x'.repeat(5001) }, null]) {
+      expect(parseReplyPayload({ reply }).ok).toBe(false);
+    }
   });
 });

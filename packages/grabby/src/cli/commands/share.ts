@@ -25,6 +25,8 @@ export interface ShareOptions {
   rotate?: boolean;
   /** Replace the admin token (Cloudflare). */
   rotateAdmin?: boolean;
+  /** Let reviewers see every comment on the site. Unset keeps the saved choice (default off). */
+  sharedComments?: boolean;
   noMcp?: boolean;
   yes?: boolean;
   dryRun?: boolean;
@@ -172,6 +174,7 @@ export async function share(options: ShareOptions = {}): Promise<void> {
   const selfHosted = options.server ?? (saved?.deploy.kind === 'server' ? saved.server : undefined);
   const origins = await resolveOrigins(stack, saved, options);
   const target = siteTarget(stack);
+  const sharedComments = options.sharedComments ?? saved?.sharedComments;
 
   log(`Project: ${stack.root}`);
   log(`Detected: ${stack.framework}${saved ? ' · already shared, updating' : ''}`);
@@ -187,6 +190,7 @@ export async function share(options: ShareOptions = {}): Promise<void> {
   console.log(`   • save settings in ${c.bold('.grabby/config.json')} ${c.dim('(private; added to .gitignore)')}`);
   if (!options.noMcp) console.log(`   • let your AI agent read feedback ${c.dim('(.mcp.json)')}`);
   if (options.slack) console.log('   • post new feedback to Slack');
+  if (sharedComments) console.log(`   • let everyone with the feedback link see ${c.bold('all comments')} on the site`);
   console.log('');
 
   if (options.dryRun) return;
@@ -216,6 +220,11 @@ export async function share(options: ShareOptions = {}): Promise<void> {
     projectKey = project.publicKey;
     const missing = origins.filter((o) => !o.startsWith('http://localhost') && !project.allowedOrigins.includes(o));
     if (missing.length) warn(`Your collector doesn't accept ${missing.join(', ')} yet. Add it to GRABBY_ALLOWED_ORIGINS on the server.`);
+    if (options.sharedComments !== undefined) {
+      warn(options.sharedComments
+        ? 'To share comments between reviewers, also set GRABBY_SHARED_THREADS=1 on your collector.'
+        : 'To stop sharing comments between reviewers, also remove GRABBY_SHARED_THREADS from your collector.');
+    }
     deploy = { kind: 'server' };
   } else {
     // The result comes back in a private file, so the terminal stays free for
@@ -225,6 +234,7 @@ export async function share(options: ShareOptions = {}): Promise<void> {
     const key = saved?.projectKey ?? keyInSite;
     if (key) args.push('--key', key);
     if (options.rotateAdmin) args.push('--rotate-admin');
+    if (sharedComments !== undefined) args.push(sharedComments ? '--shared-comments' : '--no-shared-comments');
     rmSync(resultFile, { force: true });
     const run = await runServer(args, { env: { GRABBY_ADMIN_TOKEN: saved?.adminToken } });
     let result: { url: string; projectKey: string; adminToken?: string; worker: string; database: string };
@@ -245,9 +255,10 @@ export async function share(options: ShareOptions = {}): Promise<void> {
     }
   }
 
+  const sharing = sharedComments === undefined ? {} : { sharedComments };
   // Save now: if anything below fails, a re-run still has the admin token.
   writeProjectConfig(stack.root, {
-    version: 1, server, projectKey, adminToken, origins, deploy,
+    version: 1, server, projectKey, adminToken, origins, ...sharing, deploy,
     ...(saved?.inbox && saved.server === server ? { inbox: saved.inbox } : {}),
   });
   const gitignoreChanged = ensureGitignore(stack.root);
@@ -292,7 +303,7 @@ export async function share(options: ShareOptions = {}): Promise<void> {
   }
 
   // 5. Settings, for pull / inbox / MCP.
-  writeProjectConfig(stack.root, { version: 1, server, projectKey, adminToken, inbox, origins, deploy });
+  writeProjectConfig(stack.root, { version: 1, server, projectKey, adminToken, inbox, origins, ...sharing, deploy });
   if (gitignoreChanged) log(`${c.green('✓')} .gitignore (added .grabby/)`);
   log(`${c.green('✓')} .grabby/config.json`);
   if (!options.noMcp) await addMcp({ cwd: stack.root, quiet: true });

@@ -9,12 +9,17 @@ export interface StoredComment extends GrabbyComment {
   screenshotFile?: string;
 }
 
+/** The reviewer's "mark as done" on a comment. */
+export type Approval = NonNullable<GrabbyComment['approved']>;
+
 export interface ListFilter {
   status?: 'open' | 'resolved' | 'all';
   author?: string;
   route?: string;
   since?: number;
   projectId?: string;
+  /** Only comments written by one of these browser sessions; an empty list matches none. */
+  sessionIds?: string[];
   limit?: number;
 }
 
@@ -30,6 +35,7 @@ export function matchesFilter(c: StoredComment, filter: ListFilter): boolean {
   const status = filter.status ?? 'open';
   return (status === 'all' || c.status === status)
     && (!filter.projectId || c.projectId === filter.projectId)
+    && (!filter.sessionIds || filter.sessionIds.includes(c.author.sessionId))
     && (!filter.since || c.receivedAt >= filter.since)
     && (!filter.route || c.page.route === filter.route)
     && (!filter.author || (c.author.name ?? '').toLowerCase() === filter.author.toLowerCase() || c.author.sessionId.startsWith(filter.author));

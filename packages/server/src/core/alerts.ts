@@ -1,9 +1,20 @@
+import type { GrabbyReply } from '@githumbi/grabby/export';
+import { newCommentsEmail, oneLine, replier, reviewerReplyEmail, who, type EmailSender } from './email';
 import type { Storage } from './storage';
 import type { StoredComment } from './types';
 
 export interface AlertTargets {
   slack?: string | null;
   webhook?: string | null;
+  /** The owner's address. Only used when the collector can send email. */
+  email?: string | null;
+}
+
+/** How alerts reach the owner by email, and where their links point. */
+export interface AlertEmail {
+  send: EmailSender;
+  /** The page a comment was made on, opened at it; null when that can't be linked safely. */
+  link: (c: StoredComment) => string | null;
 }
 
 const PENDING = 'alerts.pending';
@@ -28,15 +39,6 @@ export function isHttpsUrl(url: string): boolean {
 /** Slack mrkdwn escaping; also defuses <!channel> and <@user> mentions. */
 function slackEscape(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-function oneLine(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
-
-function who(c: StoredComment): string {
-  return !c.author.anonymous && c.author.name ? c.author.name : `Anonymous ${c.author.sessionId.replace(/-/g, '').slice(0, 4)}`;
 }
 
 /** `inbox` is null when the collector doesn't know its own trusted address; messages then carry no links. */
@@ -74,7 +76,8 @@ async function post(url: string, body: unknown, log: (m: string) => void): Promi
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
-      redirect: 'error',
+      // Not 'error', which Workers reject; a redirect then counts as a failure below.
+      redirect: 'manual',
     });
     if (!res.ok) log(`[grabby] alert to ${new URL(url).host} failed: ${res.status}`);
     return res.ok;
@@ -84,11 +87,32 @@ async function post(url: string, body: unknown, log: (m: string) => void): Promi
   }
 }
 
-export async function sendAlerts(targets: AlertTargets, comments: StoredComment[], inbox: string | null, log: (m: string) => void): Promise<boolean> {
+export async function sendAlerts(targets: AlertTargets, comments: StoredComment[], inbox: string | null, log: (m: string) => void, email?: AlertEmail): Promise<boolean> {
   const sends: Array<Promise<boolean>> = [];
   if (targets.slack && isSlackWebhook(targets.slack)) sends.push(post(targets.slack, slackMessage(comments, inbox), log));
   if (targets.webhook && isHttpsUrl(targets.webhook)) sends.push(post(targets.webhook, webhookPayload(comments, inbox), log));
+  if (targets.email && email) sends.push(email.send(newCommentsEmail(targets.email, comments, email.link, inbox)));
   return (await Promise.all(sends)).some(Boolean);
+}
+
+/** A reviewer answered in a thread: tell the owner right away, everywhere they asked to be told. */
+export async function sendReplyAlerts(targets: AlertTargets, c: StoredComment, reply: GrabbyReply, inbox: string | null, log: (m: string) => void, email?: AlertEmail): Promise<void> {
+  const url = inbox ? `${inbox}#c=${c.id}` : null;
+  const sends: Array<Promise<boolean>> = [];
+  if (targets.slack && isSlackWebhook(targets.slack)) {
+    sends.push(post(targets.slack, {
+      text: `*${slackEscape(replier(c, reply))} replied* · ${slackEscape(c.page.route)}: ${slackEscape(oneLine(reply.text, 280))}${url ? ` (<${url}|view>)` : ''}`,
+    }, log));
+  }
+  if (targets.webhook && isHttpsUrl(targets.webhook)) {
+    sends.push(post(targets.webhook, {
+      type: 'grabby.reply', version: 1, inboxUrl: inbox,
+      comment: { id: c.id, url, route: c.page.route, author: who(c), comment: oneLine(c.comment, 280) },
+      reply: { id: reply.id, author: replier(c, reply), text: oneLine(reply.text, 280) },
+    }, log));
+  }
+  if (targets.email && email) sends.push(email.send(reviewerReplyEmail(targets.email, c, reply, email.link(c), inbox)));
+  await Promise.all(sends);
 }
 
 /**
@@ -103,9 +127,10 @@ export async function scheduleAlert(opts: {
   delayMs: number;
   waitUntil: (work: Promise<unknown>) => void;
   log: (m: string) => void;
+  email?: AlertEmail;
 }): Promise<void> {
   const targets = await opts.targets();
-  if (!targets.slack && !targets.webhook) return;
+  if (!targets.slack && !targets.webhook && !(targets.email && opts.email)) return;
   const now = Date.now();
   const current = await opts.storage.getSetting(PENDING);
   if (current && now - Number(current) < STALE_MS) return; // an alert is already on its way
@@ -117,7 +142,7 @@ export async function scheduleAlert(opts: {
       const last = Number(await opts.storage.getSetting(LAST_SENT)) || now - 5000;
       const fresh = (await opts.storage.list({ status: 'all', since: last + 1 })).filter((c) => c.receivedAt > last);
       if (fresh.length) {
-        await sendAlerts(targets, fresh, opts.inbox, opts.log);
+        await sendAlerts(targets, fresh, opts.inbox, opts.log, opts.email);
         await opts.storage.setSetting(LAST_SENT, String(Math.max(...fresh.map((c) => c.receivedAt))));
       }
     } finally {

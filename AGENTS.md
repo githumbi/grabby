@@ -17,7 +17,7 @@ pnpm workspace + Turbo, Node 20+.
 | `packages/grabby` | `@githumbi/grabby`: browser toolbar, capture, framework adapters, build plugin, CLI (`init`, `share`, `inbox`, `alerts`, `add mcp`, `pull`) |
 | `packages/server` | `@githumbi/grabby-server`: the collector (`init`/`start`/`mcp`/`pull`/`deploy cloudflare`), REST API, inbox, alerts, MCP tools. Runs on Node (JSON file store) and as a Cloudflare Worker (D1) |
 | `examples/*` | `angular-19-app`, `react-vite`, `vue-vite`, `svelte-vite`, `plain-html` (`index.html` local mode, `live.html` live mode) |
-| `scripts/check-size.mjs` | bundle budgets: loader and `/live` ≤ 1 KB gzip, script build ≤ 56 KB, Worker (inbox included) ≤ 64 KB |
+| `scripts/check-size.mjs` | bundle budgets: loader and `/live` ≤ 1 KB gzip, script build ≤ 58 KB (raised from 56 KB on 2026-12-29 for comment threads), Worker (inbox included) ≤ 64 KB |
 | `.mcp.json` | MCP server entry (`node packages/server/dist/cli.js mcp`); any harness that reads MCP config can use it |
 
 ```bash
@@ -34,7 +34,7 @@ pnpm --dir examples/react-vite dev        # try it in an app
 - `core/capture/`: `kind.ts` (action/field/text/media/container/section + promote icon→button), `facts.ts` (per-kind facts), `preview.ts` (≤300-char HTML preview), `styles.ts` (diff vs browser defaults), `redact.ts`, `export.ts` (Copy all / pull / MCP text), `screenshot.ts` (lazy modern-screenshot, Trusted-Types-safe sandbox).
 - `core/adapters/`: React, Angular, Vue 2/3, Svelte 4/5, DOM, composed per element; `stamp.ts` reads `data-grabby-loc="file:line:col[:ComponentName]"`.
 - `core/ui/`: everything renders in one `<grabby-root>` shadow root; `dom.ts` `h()` builder (no `innerHTML`, ever).
-- `core/sync/outbox.ts`: delivery to a collector with retries (keepalive, plus a last try on pagehide); `core/live/activation.ts`: `?grabby=<projectKey>` feedback links; `core/toolbar/finish-sheet.ts`: the live **Finish review** summary (Done clears sent comments and keeps the toolbar).
+- `core/sync/outbox.ts`: delivery to a collector with retries (keepalive, plus a last try on pagehide); `core/live/activation.ts`: `?grabby=<projectKey>` feedback links; `core/sync/threads.ts` + `core/toolbar/thread-popover.ts`: the thread under a comment (replies, mark as done, team view); `core/ui/comment-card.ts`: the look shared by the comment box, thread and marker hover card. The toolbar has no Finish review step and no sent count; it only shows "Not sent · Try again" while a comment has failed. Reviewer-facing actions are always visible with a word beside the icon (clients are often not technical).
 - `plugin/`: unplugin build plugin (JSX/TSX + Vue SFC stamping, dev-only unless `includeSourceInBuild`).
 - `live.ts` / `core/loader.global.ts`: lazy entry and ~500 B script loader for live sites.
 

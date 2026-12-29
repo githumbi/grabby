@@ -7,6 +7,7 @@ export type {
   GrabbyComment,
   GrabbyTarget,
   GrabbyMember,
+  GrabbyReply,
   AreaBox,
   TargetKind,
   DetailLevel,

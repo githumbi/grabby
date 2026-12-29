@@ -70,3 +70,44 @@ export function currentAuthor(identity: StoredIdentity | null): CommentAuthor {
     sessionId: getSessionId(),
   };
 }
+
+const SESSIONS_KEY = 'grabby:v1:sessions';
+const TEAM_KEY = 'grabby:v1:team';
+const ID_SHAPE = /^[A-Za-z0-9_-]{8,64}$/;
+/** The collector reads at most this many sessions in one request. */
+const MAX_SESSIONS = 5;
+
+/**
+ * This browser's session plus any it took over from a reply email opened
+ * here, so a reviewer who commented on their laptop sees the same threads
+ * on their phone.
+ */
+export function allSessionIds(): string[] {
+  const own = getSessionId();
+  let extra: string[] = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SESSIONS_KEY) ?? '[]') as unknown;
+    if (Array.isArray(parsed)) extra = parsed.filter((v): v is string => typeof v === 'string' && ID_SHAPE.test(v));
+  } catch { /* none saved */ }
+  return [own, ...extra.filter((id) => id !== own)].slice(0, MAX_SESSIONS);
+}
+
+export function adoptSession(id: string): void {
+  if (!ID_SHAPE.test(id)) return;
+  const [own, ...extra] = allSessionIds();
+  if (id === own || extra.includes(id)) return;
+  // Newest first; the oldest drops off once the limit is reached.
+  try { localStorage.setItem(SESSIONS_KEY, JSON.stringify([id, ...extra].slice(0, MAX_SESSIONS - 1))); } catch { /* storage unavailable */ }
+}
+
+/** The team's private key for this site, saved when the owner opened their team link here. */
+export function getTeamToken(): string | null {
+  try { return localStorage.getItem(TEAM_KEY); } catch { return null; }
+}
+
+export function setTeamToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TEAM_KEY, token);
+    else localStorage.removeItem(TEAM_KEY);
+  } catch { /* storage unavailable */ }
+}

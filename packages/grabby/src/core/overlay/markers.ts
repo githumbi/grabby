@@ -1,6 +1,10 @@
 import { Z_INDEX_CROSSHAIR } from '../constants';
 import { addStyles, hasStyles, removeStyles, getUiRoot } from '../ui/root';
-import { svgIcon, paths, type IconSpec } from '../ui/dom';
+import { h, svgIcon } from '../ui/dom';
+import { card, message } from '../ui/comment-card';
+import { authorLabel } from '../capture/export';
+import { formatRelativeTime } from '../toolbar/comments-panel';
+import { ICON_EDIT } from '../toolbar/toolbar-icons';
 import type { GrabbyComment } from '../types';
 
 const LAYER_ID = '__grabby-markers__';
@@ -18,11 +22,6 @@ const LOOKUP_RETRY_MS = 500;
 const STAGGER_MS = 30;
 const TIP_MAX = 140;
 
-const ICON_EDIT: IconSpec = {
-  size: 12,
-  shapes: paths('M10.5 2.5l3 3L6 13H3v-3z', 'M9 4l3 3'),
-};
-
 export interface MarkersDeps {
   /** Every comment in this browser, newest first. */
   getComments(): GrabbyComment[];
@@ -34,12 +33,22 @@ export interface MarkersDeps {
   onHover(comment: GrabbyComment | null, element: Element | null): void;
   /** A marker was clicked: open its comment for editing. */
   onOpen(comment: GrabbyComment, element: Element | null, marker: HTMLElement): void;
+  /** What a click does, for screen readers. Default: 'Click to edit'. */
+  hint?(): string;
+  /** A thread with a reply this person hasn't opened yet gets a dot. */
+  isUnread?(comment: GrabbyComment): boolean;
+  /** This person wrote the comment. */
+  isMine?(comment: GrabbyComment): boolean;
+  /** Its thread or edit box is open, so the hover card would only repeat it. */
+  isOpen?(comment: GrabbyComment): boolean;
 }
 
 export interface Markers {
   setVisible(visible: boolean): void;
   /** Comments were added, edited or removed. */
   refresh(): void;
+  /** The marker button for a comment, when it is on this page. */
+  find(id: string): { button: HTMLElement; element: Element | null } | null;
   isMarkerElement(el: Element): boolean;
   dispose(): void;
 }
@@ -144,6 +153,19 @@ export function createMarkers(deps: MarkersDeps): Markers {
         outline: none;
         box-shadow: 0 0 0 2px #fff, 0 0 0 5px color-mix(in srgb, var(--grabby-accent, #2563eb) 35%, transparent), 0 2px 6px rgba(0, 0, 0, 0.25);
       }
+      /* Marked done by the team: stays where it was, but steps back. */
+      .grabby-markers-layer .grabby-marker.grabby-marker-done { background: #94a3b8; }
+      .grabby-markers-layer .grabby-marker.grabby-marker-unread::after {
+        content: '';
+        position: absolute;
+        top: -3px;
+        right: -3px;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #dc2626;
+        box-shadow: 0 0 0 2px #fff;
+      }
       .grabby-markers-layer .grabby-marker-edit { display: none; }
       .grabby-markers-layer .grabby-marker:hover .grabby-marker-num,
       .grabby-markers-layer .grabby-marker:focus-visible .grabby-marker-num { display: none; }
@@ -164,29 +186,11 @@ export function createMarkers(deps: MarkersDeps): Markers {
         from { opacity: 1; scale: 1; }
         to { opacity: 0; scale: 0.3; }
       }
-      #${TIP_ID} {
-        position: fixed;
-        z-index: ${Z_INDEX_CROSSHAIR};
-        max-width: 260px;
-        padding: 8px 10px;
-        border-radius: 10px;
-        background: var(--grabby-label-bg, #1e293b);
-        color: #fff;
-        font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
-        pointer-events: none;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        animation: grabby-marker-tip-in 0.12s ease both;
-      }
+      #${TIP_ID} { z-index: ${Z_INDEX_CROSSHAIR}; width: max-content; max-width: 260px; padding: 10px 12px 10px 10px; pointer-events: none; }
       #${TIP_ID}[hidden] { display: none; }
-      #${TIP_ID} .grabby-marker-tip-hint { display: block; margin-top: 4px; opacity: 0.6; font-size: 11px; }
-      @keyframes grabby-marker-tip-in {
-        from { opacity: 0; transform: translateY(-2px); }
-        to { opacity: 1; transform: none; }
-      }
+      #${TIP_ID} .grabby-msg-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
       @media (prefers-reduced-motion: reduce) {
-        .grabby-markers-layer .grabby-marker-in, .grabby-markers-layer .grabby-marker-out, #${TIP_ID} { animation: none; }
+        .grabby-markers-layer .grabby-marker-in, .grabby-markers-layer .grabby-marker-out { animation: none; }
       }
     `);
   }
@@ -200,10 +204,7 @@ export function createMarkers(deps: MarkersDeps): Markers {
     docLayer = document.createElement('div');
     docLayer.id = DOC_LAYER_ID;
     docLayer.className = 'grabby-markers-layer';
-    tip = document.createElement('div');
-    tip.id = TIP_ID;
-    tip.hidden = true;
-    tip.setAttribute('role', 'tooltip');
+    tip = card({ id: TIP_ID, role: 'tooltip', hidden: true });
     getUiRoot().append(docLayer, layer, tip);
     return layer;
   }
@@ -255,10 +256,16 @@ export function createMarkers(deps: MarkersDeps): Markers {
 
   function showTip(entry: Entry): void {
     if (!tip) return;
-    const hint = document.createElement('span');
-    hint.className = 'grabby-marker-tip-hint';
-    hint.textContent = 'Click to edit';
-    tip.replaceChildren(document.createTextNode(preview(entry.comment.comment)), hint);
+    const c = entry.comment;
+    if (deps.isOpen?.(c)) {
+      hideTip();
+      return;
+    }
+    const n = c.replies?.length ?? 0;
+    tip.replaceChildren(message(
+      c.author.name, deps.isMine?.(c) ? 'You' : authorLabel(c.author), formatRelativeTime(c.createdAt), c.comment.trim(),
+      ...(n ? [h('div', { class: 'grabby-msg-soft' }, `${n} ${n === 1 ? 'reply' : 'replies'}`)] : []),
+    ));
     tip.hidden = false;
     placeTip(entry);
   }
@@ -320,10 +327,13 @@ export function createMarkers(deps: MarkersDeps): Markers {
       entry.button.classList.toggle('grabby-marker-group', !!(comment.members?.length || comment.area));
       const n = String(i + 1);
       entry.number.textContent = n;
-      entry.button.setAttribute('aria-label', `Comment ${n}: ${preview(comment.comment)}. Click to edit.`);
+      entry.button.classList.toggle('grabby-marker-done', comment.status === 'resolved');
+      entry.button.classList.toggle('grabby-marker-unread', deps.isUnread?.(comment) === true);
+      entry.button.setAttribute('aria-label', `Comment ${n}: ${preview(comment.comment)}. ${deps.hint?.() ?? 'Click to edit'}.`);
       if (fresh || isNew) animateIn(entry.button, fresh ? i * STAGGER_MS : 0);
     });
-    if (hovered && entries.get(hovered.comment.id) === hovered) showTip(hovered);
+    // Refreshes a card that is showing; one hidden by a click waits for the next hover.
+    if (hovered && tip && !tip.hidden && entries.get(hovered.comment.id) === hovered) showTip(hovered);
     position(performance.now());
     schedule();
   }
@@ -425,6 +435,13 @@ export function createMarkers(deps: MarkersDeps): Markers {
 
     refresh(): void {
       sync(false);
+    },
+
+    find(id: string) {
+      const entry = entries.get(id);
+      if (!entry) return null;
+      if (!entry.element?.isConnected) entry.element = deps.findElement(entry.comment);
+      return { button: entry.button, element: entry.element };
     },
 
     isMarkerElement(el: Element): boolean {

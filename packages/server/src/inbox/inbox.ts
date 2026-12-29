@@ -13,7 +13,7 @@ interface Comment extends GrabbyComment { receivedAt?: number }
 interface Meta {
   projects: Array<{ publicKey: string; allowedOrigins: string[]; name: string }>;
   role: string;
-  alerts: { slack: boolean; webhook: boolean };
+  alerts: { slack: boolean; webhook: boolean; email?: boolean };
 }
 
 const TOKEN_KEY = 'grabby.inbox.token';
@@ -24,6 +24,8 @@ let comments: Comment[] = [];
 let meta: Meta | null = null;
 let focusId: string | null = null;
 let lastSignature = '';
+/** Unsent replies by comment id, kept across redraws; a retry reuses the reply id. */
+const drafts = new Map<string, { id: string; text: string }>();
 const shotUrls = new Map<string, string>();
 
 function readHash(): void {
@@ -117,6 +119,48 @@ async function setStatus(c: Comment, next: 'open' | 'resolved'): Promise<void> {
   render();
 }
 
+async function sendReply(c: Comment, button: HTMLButtonElement): Promise<void> {
+  const draft = drafts.get(c.id);
+  if (!draft?.text.trim() || button.disabled) return;
+  button.disabled = true;
+  try {
+    const res = await api(`/v1/comments/${encodeURIComponent(c.id)}/replies`, { method: 'POST', body: JSON.stringify({ reply: { id: draft.id, text: draft.text } }) });
+    if (!res.ok) return toast(res.status === 409 ? 'This thread is full' : 'Could not send the reply');
+    const saved = ((await res.json()) as { comment: Comment }).comment;
+    drafts.delete(c.id);
+    comments = comments.map((x) => (x.id === c.id ? saved : x));
+    render();
+  } catch (err) {
+    if ((err as Error).message !== 'locked') toast('Could not send the reply');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function thread(c: Comment): HTMLElement {
+  const send = h('button', { class: 'btn', type: 'button', onClick: () => sendReply(c, send) }, 'Reply');
+  const box = h('textarea', {
+    rows: 1, maxlength: 5000, placeholder: 'Reply', 'aria-label': `Reply to ${authorLabel(c.author)}`,
+    onInput: () => {
+      const id = drafts.get(c.id)?.id ?? `rep_${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+      if (box.value) drafts.set(c.id, { id, text: box.value });
+      else drafts.delete(c.id);
+    },
+    onKeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void sendReply(c, send); },
+  });
+  box.value = drafts.get(c.id)?.text ?? '';
+  return h('div', { class: 'thread' },
+    ...(c.replies ?? []).map((r) => h('div', { class: 'reply' },
+      h('div', { class: 'meta' },
+        h('strong', null, r.author.role === 'team' ? r.author.name || 'Team' : authorLabel(c.author)),
+        h('span', { title: new Date(r.createdAt).toLocaleString() }, timeAgo(r.createdAt)),
+      ),
+      h('div', { class: 'reply-text' }, r.text),
+    )),
+    h('div', { class: 'reply-box' }, box, send),
+  );
+}
+
 async function remove(c: Comment): Promise<void> {
   if (!confirm('Delete this comment and its screenshot? This cannot be undone.')) return;
   const res = await api(`/v1/comments/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
@@ -185,6 +229,7 @@ function card(c: Comment): HTMLElement {
         m.label || `<${m.tag}>`,
         m.source?.file ? h('code', null, ` ${m.source.file.split(/[\\/]/).pop()}${m.source.line != null ? `:${m.source.line}` : ''}`) : null,
       ))) : null,
+      thread(c),
       h('div', { class: 'actions' },
         c.status === 'open'
           ? h('button', { class: 'btn', type: 'button', onClick: () => setStatus(c, 'resolved') }, 'Mark resolved')
@@ -232,7 +277,7 @@ function render(): void {
   const link = feedbackLink();
   app.appendChild(h('footer', null,
     link && h('button', { class: 'btn link', type: 'button', onClick: () => copy(link, 'Feedback link copied') }, 'Copy feedback link'),
-    h('span', null, meta?.alerts.slack || meta?.alerts.webhook ? 'Alerts: on' : 'Alerts: off (npx @githumbi/grabby alerts --slack <url>)'),
+    h('span', null, meta?.alerts.slack || meta?.alerts.webhook || meta?.alerts.email ? 'Alerts: on' : 'Alerts: off (npx @githumbi/grabby alerts --slack <url>)'),
     h('button', { class: 'btn link', type: 'button', onClick: forget }, 'Forget this browser'),
   ));
 
@@ -254,8 +299,10 @@ async function load(): Promise<void> {
     meta = await metaRes.json() as Meta;
     const next = ((await listRes.json()) as { comments: Comment[] }).comments;
     // Auto-refresh only redraws when something changed, so the page doesn't jump.
-    const signature = next.map((c) => `${c.id}:${c.status}:${c.updatedAt}:${c.screenshot ? 1 : 0}`).join();
+    const signature = next.map((c) => `${c.id}:${c.status}:${c.updatedAt}:${c.screenshot ? 1 : 0}:${c.replies?.length ?? 0}`).join();
     if (signature === lastSignature && app.querySelector('main')) return;
+    // Never redraw under someone typing a reply; the next refresh catches up.
+    if (document.activeElement instanceof HTMLTextAreaElement) return;
     lastSignature = signature;
     comments = next;
     if (focusId && comments.find((c) => c.id === focusId)?.status === 'resolved') status = 'all';

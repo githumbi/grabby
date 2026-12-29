@@ -73,7 +73,8 @@ export function createThemeManager(): ThemeManager {
       for (const [key, varName] of Object.entries(THEME_TO_VAR)) {
         const value = theme[key as keyof Theme];
         if (value && SAFE_CSS_VALUE.test(value) && !/url\s*\(/i.test(value)) {
-          vars.push(`    ${varName}: ${value};`);
+          // The -set copy lets the comment cards tell a chosen colour from the default.
+          vars.push(`    ${varName}: ${value}; ${varName}-set: ${value};`);
         }
       }
       if (vars.length === 0) { this.clearOverrides(); return; }

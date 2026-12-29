@@ -74,4 +74,54 @@ describe('CommentPopover (unified)', () => {
     expect(popover.isPopoverElement(ta)).toBe(true);
     expect(popover.isPopoverElement(document.body)).toBe(false);
   });
+
+  const send = () => queryUi<HTMLButtonElement>('[data-grabby-send]')!;
+  function type(value: string): void {
+    const ta = queryUi<HTMLTextAreaElement>('textarea')!;
+    ta.value = value;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  it('the send button is disabled while empty, and sends once there is text', () => {
+    popover.show({ anchor: null, mode: 'new' });
+    expect(send().disabled).toBe(true);
+    type('   ');
+    expect(send().disabled).toBe(true);
+    type('Make it green');
+    expect(send().disabled).toBe(false);
+    send().click();
+    expect(onSubmit).toHaveBeenCalledWith('Make it green', { mode: 'new', entryId: undefined });
+  });
+
+  it('shows the writer\'s avatar only once a name is known', () => {
+    popover.show({ anchor: null, mode: 'new' });
+    expect(queryUi('.grabby-avatar')).toBeNull();
+    popover.show({ anchor: null, mode: 'new', writer: 'amina' });
+    expect(queryUi('.grabby-avatar')!.textContent).toBe('A');
+  });
+
+  it('editing has Save and Cancel instead of the send button, and they keep their own keys', () => {
+    popover.show({ anchor: null, initialValue: 'orig', mode: 'edit', entryId: 'e-1' });
+    expect(send()).toBeNull();
+    const cancel = queryUi<HTMLButtonElement>('[data-grabby-cancel]')!;
+    cancel.focus();
+    cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    cancel.click();
+    expect(onCancel).toHaveBeenCalledWith({ mode: 'edit', entryId: 'e-1' });
+  });
+
+  it('stays above the toolbar while that is open', () => {
+    const bottom = window.innerHeight;
+    const anchorBox = { left: 100, top: bottom - 40, right: 124, bottom: bottom - 16 };
+    const top = () => {
+      popover.show({ anchor: null, anchorBox, mode: 'new' });
+      return parseFloat(queryUi('#__grabby-comment-popover__')!.style.top);
+    };
+    const free = top();
+    document.documentElement.style.setProperty('--grabby-toast-bottom', '72px');
+    const above = top();
+    document.documentElement.style.removeProperty('--grabby-toast-bottom');
+    expect([free, above]).toEqual([bottom - 12 - 48, bottom - 80 - 48]);
+  });
 });

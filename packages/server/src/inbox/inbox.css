@@ -47,6 +47,11 @@ main { max-width: 960px; margin: 0 auto; padding: 16px; display: grid; gap: 12px
 .members code { color: var(--text); }
 .status { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .status.resolved { color: var(--ok); }
+.thread { display: grid; gap: 10px; }
+.reply { border-left: 2px solid var(--line); padding-left: 12px; }
+.reply-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply-box { display: flex; gap: 8px; align-items: flex-end; }
+.reply-box textarea { flex: 1; min-width: 0; min-height: 38px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; resize: vertical; field-sizing: content; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
 
 .empty { text-align: center; padding: 48px 16px; color: var(--muted); background: var(--panel); border: 1px dashed var(--line); border-radius: 12px; }

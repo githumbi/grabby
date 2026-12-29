@@ -1,4 +1,5 @@
-import { applyFilter, computeStats, type ListFilter, type StoredComment } from './types';
+import type { GrabbyReply } from '@githumbi/grabby/export';
+import { applyFilter, computeStats, type Approval, type ListFilter, type StoredComment } from './types';
 import { mayUpdate, type ScreenshotMeta, type Storage } from './storage';
 
 /** In-memory storage for tests, and the reference for the other backends. */
@@ -20,11 +21,22 @@ export class MemoryStorage implements Storage {
     const existing = this.comments.get(comment.id);
     if (existing) {
       if (!mayUpdate(existing, comment)) return 'forbidden' as const;
-      Object.assign(existing, { comment: comment.comment, updatedAt: comment.updatedAt, author: comment.author });
+      Object.assign(existing, { comment: comment.comment, updatedAt: comment.updatedAt, author: comment.author, ...(comment.pin ? { pin: comment.pin } : {}) });
       return 'updated' as const;
     }
     this.comments.set(comment.id, structuredClone(comment));
     return 'created' as const;
+  }
+
+  async addReply(id: string, reply: GrabbyReply, opts: { reopen?: boolean } = {}) {
+    const c = this.comments.get(id);
+    if (!c) return null;
+    if (!c.replies?.some((r) => r.id === reply.id)) {
+      c.replies = [...(c.replies ?? []), structuredClone(reply)];
+      c.updatedAt = Date.now();
+      if (opts.reopen) c.status = 'open';
+    }
+    return structuredClone(c);
   }
 
   async setStatus(ids: string[], status: 'open' | 'resolved') {
@@ -38,6 +50,15 @@ export class MemoryStorage implements Storage {
       }
     }
     return n;
+  }
+
+  async setApproved(id: string, approved: Approval | null) {
+    const c = this.comments.get(id);
+    if (!c) return null;
+    if (approved) c.approved = { ...approved };
+    else delete c.approved;
+    c.updatedAt = Date.now();
+    return structuredClone(c);
   }
 
   async remove(ids: string[]) {

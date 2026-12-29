@@ -184,6 +184,12 @@ describe('formatExport', () => {
     expect(text).toContain('1. src/app/save-button.tsx:12 SaveButton <button> — Fix spacing');
   });
 
+  it.each([['compact', ' (client approved)'], ['standard', '   - client approved'], ['detailed', '   - client approved']] as const)('says a comment is client approved (%s)', (level, line) => {
+    const c = makeComment({ approved: { at: 1, by: 'Amina' } });
+    expect(formatExport([c], level)).toContain(line);
+    expect(formatExport([makeComment()], level)).not.toContain('client approved');
+  });
+
   it('keeps 20 mixed comments well inside a small context budget', () => {
     const kinds = ['action', 'field', 'text', 'media', 'container'] as const;
     const list = Array.from({ length: 20 }, (_, i) => makeComment({

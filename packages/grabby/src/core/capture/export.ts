@@ -1,4 +1,4 @@
-import type { GrabbyComment, DetailLevel, CommentAuthor } from '../types';
+import type { GrabbyComment, GrabbyReply, DetailLevel, CommentAuthor } from '../types';
 
 export interface ExportEnv {
   /** Page origin shown in the header, e.g. "localhost:4200". */
@@ -27,7 +27,7 @@ function authorKey(a: CommentAuthor): string {
 
 export function authorLabel(a: CommentAuthor): string {
   if (!a.anonymous && a.name) return a.name;
-  return `Anonymous ${a.sessionId.replace(/-/g, '').slice(0, 4)}`;
+  return `Anonymous ${a.sessionId.replace(/^pub_|-/g, '').slice(0, 4)}`;
 }
 
 function basename(path: string): string {
@@ -89,9 +89,17 @@ function compactLine(c: GrabbyComment, i: number, ctx: Context): string {
     ? `[${c.members.length} elements] ${memberRefs(c, true)}`
     : c.area ? `[area] in ${own}` : own;
   const who = ctx.showAuthors ? ` (${authorLabel(c.author)})` : '';
+  const approved = c.approved ? ' (client approved)' : '';
   const route = ctx.showRoutes ? ` [${c.page.route}]` : '';
   const id = ctx.showIds ? ` [id ${c.id}]` : '';
-  return `${i}. ${parts}${route} — ${indent(c.comment, '   ')}${who}${id}`;
+  const thread = (c.replies ?? []).map((r) => ` ↳ ${replyWho(r)}: ${r.text.replace(/\s+/g, ' ')}`).join('');
+  return `${i}. ${parts}${route} — ${indent(c.comment, '   ')}${who}${approved}${id}${thread}`;
+}
+
+/** Who wrote a reply: the team, or the reviewer the comment came from. */
+function replyWho(r: GrabbyReply): string {
+  const role = r.author.role === 'team' ? 'team' : 'reviewer';
+  return r.author.name ? `${r.author.name} (${role})` : role;
 }
 
 function detailBlock(c: GrabbyComment, i: number, ctx: Context, groupHasSource: boolean, headedComponent: string | null): string[] {
@@ -142,6 +150,14 @@ function detailBlock(c: GrabbyComment, i: number, ctx: Context, groupHasSource: 
   }
 
   if (c.screenshot?.url) b(`screenshot: ${c.screenshot.url}`);
+
+  // The thread can change what is being asked for, so an agent sees all of it.
+  if (c.replies?.length) {
+    b('replies:');
+    for (const r of c.replies) lines.push(`     - ${replyWho(r)}: ${indent(r.text, '       ')}`);
+  }
+
+  if (c.approved) b('client approved');
 
   const meta: string[] = [];
   if (ctx.showAuthors) meta.push(`by ${authorLabel(c.author)}`);

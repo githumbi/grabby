@@ -23,6 +23,13 @@ const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', '
 /** Ids become file names, so a remote server must not be able to send '../x'. */
 const SAFE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
+/** A reviewer's address is for the collector's reply emails, never for an export. */
+function withoutEmail(c: SourceComment): SourceComment {
+  const { email: _email, ...author } = c.author;
+  void _email;
+  return { ...c, author };
+}
+
 /**
  * Fetches open comments, points each one's screenshot at a file an agent can
  * open, and formats them the same way the browser's Copy all does. Then, by
@@ -56,7 +63,7 @@ export async function pull(source: CommentSource, options: PullOptions = {}): Pr
   }
 
   const text = options.format === 'json'
-    ? JSON.stringify(withShots, null, 2)
+    ? JSON.stringify(withShots.map(withoutEmail), null, 2)
     : formatExport(withShots, options.level ?? 'standard', { showIds: options.includeIds });
 
   const ids = comments.map((c) => c.id);

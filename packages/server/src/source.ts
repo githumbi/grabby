@@ -1,5 +1,7 @@
 import type { CommentStore, StoredComment, ListFilter } from './store';
 import { trimTrailingSlashes } from './config';
+import { randomToken } from './core/crypto';
+import { MAX_REPLIES, parseReplyPayload } from './core/validate';
 
 export type SourceComment = Omit<StoredComment, 'screenshotFile'>;
 
@@ -9,6 +11,8 @@ export interface CommentSource {
   list(filter?: ListFilter): Promise<SourceComment[]>;
   get(id: string): Promise<SourceComment | null>;
   screenshot(id: string): Promise<{ data: Buffer; type: string } | null>;
+  /** Answers in a comment's thread, as the team; null when the comment is gone. */
+  reply(id: string, text: string, name?: string): Promise<SourceComment | null>;
   setStatus(ids: string[], status: 'open' | 'resolved'): Promise<number>;
   remove(ids: string[]): Promise<number>;
   stats(): Promise<unknown>;
@@ -52,6 +56,16 @@ export class LocalSource implements CommentSource {
   screenshotPath(id: string): string | null {
     const c = this.store.get(id);
     return c ? this.store.screenshotPath(c) : null;
+  }
+
+  /** Straight into the file, so no email goes out from here. */
+  async reply(id: string, text: string, name?: string) {
+    this.refresh();
+    const parsed = parseReplyPayload({ reply: { id: randomToken('rep', 12), text, name } });
+    if (!parsed.ok) throw new Error(parsed.error);
+    if ((this.store.get(id)?.replies?.length ?? 0) >= MAX_REPLIES) throw new Error('This thread is full');
+    const { name: author, ...rest } = parsed.reply;
+    return this.store.addReply(id, { ...rest, createdAt: Date.now(), author: { name: author, role: 'team' } });
   }
 
   setStatus(ids: string[], status: 'open' | 'resolved') {
@@ -116,6 +130,16 @@ export class RemoteSource implements CommentSource {
     const res = await this.request(`/v1/screenshots/${encodeURIComponent(id)}`);
     if (!res.ok) return null;
     return { data: Buffer.from(await res.arrayBuffer()), type: res.headers.get('content-type') ?? 'image/webp' };
+  }
+
+  async reply(id: string, text: string, name?: string) {
+    const res = await this.request(`/v1/comments/${encodeURIComponent(id)}/replies`, {
+      method: 'POST',
+      body: JSON.stringify({ reply: { id: randomToken('rep', 12), text, name } }),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Reply failed: ${res.status} ${await res.text()}`);
+    return ((await res.json()) as { comment: SourceComment }).comment;
   }
 
   async setStatus(ids: string[], status: 'open' | 'resolved') {

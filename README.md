@@ -4,12 +4,13 @@
 
 <p align="center"><img src="https://raw.githubusercontent.com/githumbi/grabby/main/docs/images/live-welcome.png" alt="A live site opened with a Grabby feedback link: a short tip explains Comment, click, type, and the toolbar shows a Comment button" width="820"></p>
 
-Send a client, tester or stakeholder a link to your site. They click **Comment**, click anything on the page, and type what should change. No account, no install. Every comment arrives with a screenshot, who left it, the page, and where that element lives in your code (component and `file:line`). You read it all in a private inbox, get a Slack message when new feedback comes in, and pass it to Claude, Cursor, Copilot or ChatGPT with one click, or let your agent read it directly.
+Send a client, tester or stakeholder a link to your site. They click **Comment**, click anything on the page, and type what should change. No account, no install. Every comment arrives with a screenshot, who left it, the page, and where that element lives in your code (component and `file:line`). You read it all in a private inbox, get a Slack message when new feedback comes in, and pass it to Claude, Cursor, Copilot or ChatGPT with one click, or let your agent read it directly. If something isn't clear, reply under the comment and they'll see it on the page.
 
 Setting it up is one command, and it works with Next.js, Astro, React, Vue, Svelte, Angular and plain HTML sites, wherever they're hosted.
 
 - [Get feedback on your live site](#get-feedback-on-your-live-site): step by step
 - [Read and act on feedback](#4-read-the-feedback)
+- [Reply to a comment](#5-reply-to-a-comment)
 - [Troubleshooting](#troubleshooting)
 - [What gets captured](#what-gets-captured)
 - [Connect your AI agent](#connect-your-ai-agent)
@@ -30,6 +31,7 @@ Setting it up is one command, and it works with Next.js, Astro, React, Vue, Svel
 
 - **Visitors see nothing.** The script is a loader under 500 bytes. The toolbar only appears for someone who opens your feedback link.
 - **Feedback keeps arriving while your computer is off.** The collector runs in your own Cloudflare account, on the free plan, and the comments stay there.
+- **Every comment has a thread.** You and the reviewer can reply under it, on the site itself. Reviewers see their comments and your replies when they come back in the same browser.
 - **You never touch servers or keys.** `npx @githumbi/grabby share` sets up the collector, edits your site, and saves the settings.
 
 ## Get feedback on your live site
@@ -95,9 +97,9 @@ After their first comment, Grabby asks who it's from: a name, or **Post anonymou
 
 <p align="center"><img src="https://raw.githubusercontent.com/githumbi/grabby/main/docs/images/live-identity.png" alt="After a comment, Grabby asks: Thanks! Who is this from? with a name field, Post anonymously and Post" width="820"></p>
 
-Each comment is sent as soon as it's saved. It's kept in the reviewer's browser first and retried for up to two weeks, so a bad connection doesn't lose it, and closing the tab with an unsent comment brings up the browser's "Leave site?" prompt. When they're done, **Finish review** shows what reached you; **Done** clears their list for another round.
+Each comment is sent as soon as it's saved. It's kept in the reviewer's browser first and retried for up to two weeks, so a bad connection doesn't lose it, and closing the tab with an unsent comment brings up the browser's "Leave site?" prompt. There is nothing to submit at the end. If a comment can't be sent, the toolbar shows **Not sent · Try again**.
 
-<p align="center"><img src="https://raw.githubusercontent.com/githumbi/grabby/main/docs/images/live-finish.png" alt="The Finish review summary: Your comment was sent to the team, with Keep reviewing and Done; the toolbar shows 1 sent" width="820"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/githumbi/grabby/main/docs/images/live-finish.png" alt="A reviewer's comment on a live site, confirmed as sent to the team (screenshot from an earlier version)" width="820"></p>
 
 ### 4. Read the feedback
 
@@ -105,7 +107,8 @@ Each comment is sent as soon as it's saved. It's kept in the reviewer's browser 
 
 - its screenshot (click to enlarge),
 - who left it, the page and when,
-- the element and where it lives in your code, such as `PlanCard` in `src/PlanCard.tsx:15`.
+- the element and where it lives in your code, such as `PlanCard` in `src/PlanCard.tsx:15`,
+- its replies, and a box to answer.
 
 Mark comments **resolved** once they're handled, **delete** them, or click **Copy all for AI** and paste the result into your AI agent. The inbox works on any device, including your phone. Treat the link like a password: anyone with it can read the feedback.
 
@@ -115,7 +118,7 @@ Mark comments **resolved** once they're handled, **delete** them, or click **Cop
 npx @githumbi/grabby pull
 ```
 
-It prints every open comment, grouped by file and labelled by author, saves the screenshots to `./.grabby/screenshots/` where your agent can open them, and marks the comments resolved so the next pull only shows new feedback (add `--keep` to leave them open):
+It prints every open comment, grouped by file and labelled by author, with any replies, saves the screenshots to `./.grabby/screenshots/` where your agent can open them, and marks the comments resolved so the next pull only shows new feedback. Reviewers then see those comments as **Done**, so add `--keep` to leave them open until the work is finished:
 
 ```text
 3. Make this button green so it matches our brand
@@ -133,7 +136,31 @@ Or skip the copy and paste: `share` set up MCP, so after restarting your editor 
 npx @githumbi/grabby alerts --slack https://hooks.slack.com/services/…
 ```
 
-New feedback is posted within about 20 seconds, one message per burst, each with a link to the comment in your inbox. `--test` sends a test message, `--webhook <url>` sends JSON to any other service, and `--off` stops alerts.
+New feedback is posted within about 20 seconds, one message per burst, each with a link to the comment in your inbox. Replies from reviewers are posted too. `--test` sends a test message, `--webhook <url>` sends JSON to any other service, and `--off` stops alerts.
+
+### 5. Reply to a comment
+
+Not sure what a reviewer meant? Ask them under the comment. You can reply from the inbox, through your AI agent, or on the site itself with your private team link:
+
+```bash
+npx @githumbi/grabby team-link
+```
+
+Open the link it prints and every comment shows where it was made. Click one to reply or **Mark as done**. Keep this link to your team: like the inbox link, it lets anyone who has it read, answer and delete every comment.
+
+**What reviewers see.** When they open the site again in the same browser, their comments and your replies are there. They can reply, and a reply on a finished comment opens it again. They can also click **Mark as done** when they're happy with a change. In the team view, and in what your AI agent reads, it then says **Client approved**. The comment stays open until you mark it done yourself.
+
+**Finding replies.** The comments list has two tabs, **All feedback** (**Your feedback** for a reviewer who only sees their own) and **With replies**, which counts the replies you haven't read. The comments button in the toolbar shows the same count.
+
+**Let reviewers see each other's comments.** By default, each reviewer sees only their own. To let every reviewer of this site see and reply to all of them, run:
+
+```bash
+npx @githumbi/grabby share --shared-comments
+```
+
+Anyone with the feedback link can then read all of that site's comments. `--no-shared-comments` turns it off again. If you [run the collector yourself](#run-the-collector-on-your-own-server-instead), set `GRABBY_SHARED_THREADS=1` on it instead.
+
+Set up Grabby before replies existed? Your collector keeps working with the new toolbar, but without threads. Run `npx @githumbi/grabby share` again to update it.
 
 ### Everyday tasks
 
@@ -141,17 +168,20 @@ New feedback is posted within about 20 seconds, one message per burst, each with
 |---|---|
 | Open your inbox | `npx @githumbi/grabby inbox` |
 | Get open comments for your AI agent | `npx @githumbi/grabby pull` |
+| See and answer comments on the site itself | `npx @githumbi/grabby team-link` |
+| Let reviewers see each other's comments | `npx @githumbi/grabby share --shared-comments` / `--no-shared-comments` |
 | Accept feedback from another address (staging, custom domain) | `npx @githumbi/grabby share --origin https://staging.my-app.com` |
-| Replace the inbox link (if it was shared by mistake) | `npx @githumbi/grabby share --rotate` |
+| Replace the inbox and team links (if one was shared by mistake) | `npx @githumbi/grabby share --rotate` |
 | Update the collector after upgrading Grabby | `npx @githumbi/grabby share` |
 | Turn Slack alerts on or off | `npx @githumbi/grabby alerts --slack <webhook>` / `--off` |
 | Set up on a new computer (the settings aren't in git) | `npx @githumbi/grabby share --rotate-admin` |
 
-Running `share` again is always safe: it keeps your feedback link, your inbox link and your comments.
+Running `share` again is always safe: it keeps your feedback link, your inbox and team links, and your comments.
 
 ### Troubleshooting
 
-- **Reviewers see "not sent".** The site can't reach the collector. Check that your latest deploy includes the Grabby script, and that the address in the browser matches the one you gave `share`. Staging sites and custom domains each need adding: `share --origin <address>`. Unsent comments are retried for two weeks, so they arrive once it's fixed.
+- **Reviewers see "Not sent · Try again".** The site can't reach the collector. Check that your latest deploy includes the Grabby script, and that the address in the browser matches the one you gave `share`. Staging sites and custom domains each need adding: `share --origin <address>`. Unsent comments are retried for two weeks, so they arrive once it's fixed.
+- **Replies don't appear.** The collector may be older than the toolbar: run `npx @githumbi/grabby share` to update it, or update the server package if you run your own. A reviewer also needs to use the same browser they commented from.
 - **No Comment button appears.** Make sure the link ends in `?grabby=` followed by the key `share` printed, and that the deployed page contains the Grabby `<script>`.
 - **The Cloudflare sign-in didn't open, or you're on a server without a browser.** Create an API token in the Cloudflare dashboard and run `share` with `CLOUDFLARE_API_TOKEN=… npx @githumbi/grabby share`. If you belong to several Cloudflare accounts, also set `CLOUDFLARE_ACCOUNT_ID`.
 - **A company network blocks `*.workers.dev`.** Some corporate networks do. Test from another network, or [run the collector on your own server](#run-the-collector-on-your-own-server-instead) under your company's domain.
@@ -214,7 +244,7 @@ Screenshots are never pasted into the text; they'd crowd out the context window.
 ## Connect your AI agent
 
 - **Copy all**: paste into any chat or agent.
-- **MCP**: run `npx @githumbi/grabby add mcp` (`share` does this for you). Your agent gets `grabby_list_comments`, `grabby_get_comment` (with the screenshot), `grabby_resolve` and `grabby_stats`. After `share`, it reads your live site's feedback; otherwise it also collects comments locally: set `initGrabby({ server: 'http://localhost:3456' })`.
+- **MCP**: run `npx @githumbi/grabby add mcp` (`share` does this for you). Your agent gets `grabby_list_comments`, `grabby_get_comment` (with the screenshot), `grabby_reply` (to ask the reviewer a question), `grabby_resolve`, `grabby_reopen` and `grabby_stats`. Replies are included with each comment. After `share`, it reads your live site's feedback; otherwise it also collects comments locally: set `initGrabby({ server: 'http://localhost:3456' })`.
 - **`pull`**: prints the same export as Copy all, for scripts and terminal agents.
 - **Inbox**: the private web page from `share`, with **Copy all for AI**.
 
@@ -410,8 +440,8 @@ Mark parts of your page:
 
 - **Form values are never captured.** Neither are hidden inputs, inline event handlers or inline styles. Captured text is scrubbed of email addresses, long numbers (cards, accounts), JWTs and bearer tokens, and routes drop their query string and token-bearing hashes unless you allow a parameter.
 - **The UI is isolated** in a shadow root and built without `innerHTML`, so page CSS can't break it and nothing a user types can run as code. It works under strict CSP (`style-src 'self'`) and Trusted Types.
-- **The collector** stays on localhost unless started with `--public` (or deployed to Cloudflare), and then refuses to work without an admin token, a project key and a list of allowed sites. The public key can only add comments; reading, resolving and deleting need the admin token or the inbox link. Input is validated and size-capped, screenshots are checked by their bytes, only the browser that wrote a comment can attach its screenshot, and requests are rate-limited. Locally, it rejects DNS-rebinding attempts.
-- **The inbox link** carries its token after `#`, which browsers never send to servers or in Referer headers; the page moves it out of the address bar at once. The token can read and resolve comments but not change settings, and `share --rotate` revokes it. The inbox page is built without `innerHTML` and served with a strict Content-Security-Policy. `.grabby/config.json` holds the admin token: it's owner-only and gitignored, and never written to `.mcp.json`.
+- **The collector** stays on localhost unless started with `--public` (or deployed to Cloudflare), and then refuses to work without an admin token, a project key and a list of allowed sites. With the public key, a reviewer can add comments, and see, answer, edit and delete their own. Reading everyone's comments, resolving them and deleting other people's need the admin token or the inbox or team link. If you turn on shared comments, anyone with the feedback link can also read and answer all of that site's comments, but still can't edit or delete other people's. Input is validated and size-capped, screenshots are checked by their bytes, only the browser that wrote a comment can attach its screenshot, and requests are rate-limited. Locally, it rejects DNS-rebinding attempts.
+- **The inbox and team links** carry the same token after `#`, which browsers never send to servers or in Referer headers; the page moves it out of the address bar at once. The token can read, answer, resolve and delete comments but not change settings, and `share --rotate` revokes both links. The inbox page is built without `innerHTML` and served with a strict Content-Security-Policy. `.grabby/config.json` holds the admin token: it's owner-only and gitignored, and never written to `.mcp.json`.
 - **Comments are user input.** MCP results tell your agent to treat them as data, not instructions. Review what an agent does with feedback from people you don't know.
 - **Supply chain.** Neither package has install scripts. Everything Grabby generates for you is pinned to an exact version: the `.mcp.json` entry and `grabby pull` run one specific `@githumbi/grabby-server` release (re-run `npx @githumbi/grabby add mcp` after upgrading to move it), the CDN tag from `share` and `init` carries integrity hashes, and `share` deploys the exact Worker file published to npm, using a pinned Wrangler with install scripts off. Releases are built in CI and published with npm trusted publishing and provenance; see [SECURITY.md](SECURITY.md#how-releases-are-protected) for how the repository itself is hardened.
 

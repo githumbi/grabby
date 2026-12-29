@@ -8,7 +8,8 @@ const STYLE_ID = '__grabby-styles__';
 const MAX_LABEL_CLASSES = 3;
 
 export interface OverlayRenderer {
-  show(element: Element, componentName: string | null, sourcePath?: string | null, cssClasses?: string[]): void;
+  /** `hint` ends a plain label; by default it says what a click does. */
+  show(element: Element, componentName: string | null, sourcePath?: string | null, cssClasses?: string[], hint?: string): void;
   hide(): void;
   isOverlayElement(el: Element): boolean;
   dispose(): void;
@@ -106,7 +107,7 @@ export function createOverlayRenderer(options: OverlayOptions = {}): OverlayRend
     const tag = currentElement.tagName.toLowerCase();
     let labelText = `<${tag}>`;
     if (options.plainLabels) {
-      label.textContent = `${currentPlainLabel} \u00B7 Click to select`;
+      label.textContent = currentPlainLabel;
       placeLabel(rect);
       return;
     }
@@ -164,11 +165,11 @@ export function createOverlayRenderer(options: OverlayOptions = {}): OverlayRend
   }
 
   return {
-    show(element: Element, componentName: string | null, sourcePath?: string | null, cssClasses?: string[]): void {
+    show(element: Element, componentName: string | null, sourcePath?: string | null, cssClasses?: string[], hint = ' \u00B7 Click to select'): void {
       ensureElements();
       currentElement = element;
       currentComponentName = componentName;
-      if (options.plainLabels) currentPlainLabel = describeElement(element);
+      if (options.plainLabels) currentPlainLabel = describeElement(element) + hint;
       currentSourcePath = sourcePath ?? null;
       currentCssClasses = cssClasses ?? [];
       stopTracking();

@@ -84,6 +84,17 @@ describe('deploy to Cloudflare', () => {
     expect(rotated.adminToken).not.toBe(first.adminToken);
   });
 
+  it('passes shared comments as a Worker var, and reads the choice back for the next deploy', async () => {
+    const { runner } = fakeWrangler();
+    const vars = () => JSON.parse(readFileSync(path.join(workDir, 'wrangler.json'), 'utf8')).vars;
+    await deploy(runner);
+    expect(vars()).not.toHaveProperty('GRABBY_SHARED_THREADS');
+    expect(readDeployConfig(workDir)?.sharedThreads).toBe(false);
+    await deploy(runner, { sharedThreads: true });
+    expect(vars().GRABBY_SHARED_THREADS).toBe('1');
+    expect(readDeployConfig(workDir)?.sharedThreads).toBe(true);
+  });
+
   it('refuses a wildcard origin, and sign-in without a terminal', async () => {
     await expect(deploy(fakeWrangler().runner, { origins: ['*'] })).rejects.toThrow(/not allowed/);
     await expect(deploy(fakeWrangler({ signedIn: false }).runner, { interactive: false })).rejects.toThrow(/CLOUDFLARE_API_TOKEN/);

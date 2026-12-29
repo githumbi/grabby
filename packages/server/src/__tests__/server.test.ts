@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { createGrabbyServer, type GrabbyHttpServer } from '../http';
 import { CommentStore } from '../store';
 import { LocalSource, RemoteSource } from '../source';
+import { callTool } from '../mcp';
 import { pull } from '../pull';
 import { initConfig, trimTrailingSlashes, type ServerConfig } from '../config';
 
@@ -158,6 +159,34 @@ describe('grabby-server', () => {
       await post({ comment: comment() }, { origin: 'http://localhost:5173' });
       expect((await call(port, 'GET', '/v1/comments')).status).toBe(200);
       expect((await call(port, 'GET', '/v1/comments', { headers: { origin: 'https://evil.example' } })).status).toBe(401);
+    });
+  });
+
+  describe('replies', () => {
+    beforeEach(() => boot({ public: false }));
+    const said = (r: Awaited<ReturnType<typeof callTool>>) => (r.content[0] as { text: string }).text;
+
+    it('lets an agent reply and reopen, and saves the email as a preview file', async () => {
+      const c = comment({ author: { ...comment().author, email: 'jane@example.com' } });
+      await post({ comment: c }, { origin: 'http://localhost:3000' });
+      const remote = new RemoteSource(`http://127.0.0.1:${port}`, SK);
+      expect(said(await callTool(remote, 'grabby_reply', { id: c.id, text: 'Which <b>button</b>?' }))).toContain('Reply added');
+      await expect.poll(() => existsSync(path.join(dir, 'emails')) && readdirSync(path.join(dir, 'emails')).length).toBe(1);
+      await srv.close();
+      const [file] = readdirSync(path.join(dir, 'emails'));
+      const html = readFileSync(path.join(dir, 'emails', file), 'utf8');
+      expect(html).toContain('To: jane@example.com');
+      expect(html).toContain('Which &lt;b&gt;button&lt;/b&gt;?');
+      expect(html).toContain(`http://localhost:3000/pricing#grabby-c=${c.id}&amp;grabby-s=${c.author.sessionId}`);
+
+      const local = new LocalSource(store);
+      expect(said(await callTool(local, 'grabby_reply', { id: c.id, text: 'Never mind' }))).toContain('No email was sent');
+      expect(store.get(c.id)?.replies?.map((r) => r.text)).toEqual(['Which <b>button</b>?', 'Never mind']);
+      expect(await callTool(local, 'grabby_reply', { id: c.id, text: ' ' })).toMatchObject({ isError: true });
+      expect(await callTool(local, 'grabby_reply', { id: 'cmt_missing_000', text: 'x' })).toMatchObject({ isError: true });
+      await callTool(local, 'grabby_resolve', { ids: [c.id] });
+      expect(said(await callTool(local, 'grabby_reopen', { ids: [c.id] }))).toBe('Reopened 1 comment.');
+      expect((await pull(local, { format: 'json', after: 'keep' })).text).not.toContain('jane@example.com');
     });
   });
 

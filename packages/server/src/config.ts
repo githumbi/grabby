@@ -39,7 +39,8 @@ export interface LoadOptions {
  * Config comes from the config file (written by `grabby-server init`) with
  * environment variables layered on top, so container deploys can skip the
  * file entirely: GRABBY_PUBLIC, GRABBY_ADMIN_TOKEN, GRABBY_PUBLIC_KEY,
- * GRABBY_ALLOWED_ORIGINS, GRABBY_HOST, GRABBY_PORT, GRABBY_DATA_DIR.
+ * GRABBY_ALLOWED_ORIGINS, GRABBY_SHARED_THREADS, GRABBY_HOST, GRABBY_PORT,
+ * GRABBY_DATA_DIR.
  */
 export function loadConfig(options: LoadOptions = {}): ServerConfig {
   const dataDir = options.dataDir || defaultDataDir();

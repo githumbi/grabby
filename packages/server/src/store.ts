@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, existsSync, renameSync } from 'node:fs';
 import { writeFile, rename, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { applyFilter, computeStats, type ListFilter, type StoredComment } from './core/types';
+import type { GrabbyReply } from '@githumbi/grabby/export';
+import { applyFilter, computeStats, type Approval, type ListFilter, type StoredComment } from './core/types';
 import { mayUpdate } from './core/storage';
 
 export type { ListFilter, StoredComment } from './core/types';
@@ -80,6 +81,7 @@ export class CommentStore {
         comment: comment.comment,
         updatedAt: comment.updatedAt,
         author: comment.author,
+        ...(comment.pin ? { pin: comment.pin } : {}),
       });
       await this.persist();
       return 'updated';
@@ -101,6 +103,19 @@ export class CommentStore {
     this.comments = this.comments.filter((c) => !drop.has(c.id));
   }
 
+  /** Appends to a comment's thread; a reply id already there changes nothing. */
+  async addReply(id: string, reply: GrabbyReply, opts: { reopen?: boolean } = {}): Promise<StoredComment | null> {
+    const c = this.get(id);
+    if (!c) return null;
+    if (!c.replies?.some((r) => r.id === reply.id)) {
+      c.replies = [...(c.replies ?? []), reply];
+      c.updatedAt = Date.now();
+      if (opts.reopen) c.status = 'open';
+      await this.persist();
+    }
+    return c;
+  }
+
   async setStatus(ids: string[], status: 'open' | 'resolved'): Promise<number> {
     const wanted = new Set(ids);
     let n = 0;
@@ -113,6 +128,17 @@ export class CommentStore {
     }
     if (n) await this.persist();
     return n;
+  }
+
+  /** Records or clears the reviewer's approval, leaving the status alone. */
+  async setApproved(id: string, approved: Approval | null): Promise<StoredComment | null> {
+    const c = this.get(id);
+    if (!c) return null;
+    if (approved) c.approved = approved;
+    else delete c.approved;
+    c.updatedAt = Date.now();
+    await this.persist();
+    return c;
   }
 
   async remove(ids: string[]): Promise<number> {

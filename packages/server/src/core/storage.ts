@@ -1,4 +1,5 @@
-import type { CommentStats, ListFilter, StoredComment } from './types';
+import type { GrabbyReply } from '@githumbi/grabby/export';
+import type { Approval, CommentStats, ListFilter, StoredComment } from './types';
 
 export interface ScreenshotMeta {
   type: string;
@@ -18,10 +19,20 @@ export interface Storage {
   /**
    * Inserts or updates by id. The browser's outbox retries, so the same
    * comment can arrive twice; an update is only accepted from the session
-   * (and project) that created it.
+   * (and project) that created it. An update takes the new text, author and
+   * pin (when one is sent), and keeps the status, approval, replies and
+   * screenshot.
    */
   upsert(comment: StoredComment): Promise<'created' | 'updated' | 'forbidden'>;
+  /**
+   * Appends to the comment's thread, unless a reply with this id is already
+   * there (browsers retry). `reopen` also sets the comment back to open.
+   * Null when the comment is gone.
+   */
+  addReply(id: string, reply: GrabbyReply, opts?: { reopen?: boolean }): Promise<StoredComment | null>;
   setStatus(ids: string[], status: 'open' | 'resolved'): Promise<number>;
+  /** Records or clears the reviewer's approval; the status stays as it is. Null when the comment is gone. */
+  setApproved(id: string, approved: Approval | null): Promise<StoredComment | null>;
   remove(ids: string[]): Promise<number>;
   stats(projectId?: string): Promise<CommentStats>;
 

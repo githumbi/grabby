@@ -1,5 +1,6 @@
 import { configFromEnv, publicConfigProblem } from '../core/config';
 import { createHandler, type RequestHandler } from '../core/handler';
+import { resendSender } from '../core/email';
 import { API_HEADERS, json } from '../core/http-util';
 import { SERVER_VERSION } from '../core/version';
 import { D1Storage } from './d1-storage';
@@ -10,10 +11,17 @@ export interface WorkerEnv {
   DB?: D1Database;
   GRABBY_PUBLIC_KEY?: string;
   GRABBY_ALLOWED_ORIGINS?: string;
+  /** "1": reviewers see every comment of their project. */
+  GRABBY_SHARED_THREADS?: string;
   /** A Worker secret, set by `grabby-server deploy cloudflare`. */
   GRABBY_ADMIN_TOKEN?: string;
   GRABBY_SLACK_WEBHOOK?: string;
   GRABBY_WEBHOOK_URL?: string;
+  /** A Worker secret. Email needs this and GRABBY_EMAIL_FROM. */
+  GRABBY_RESEND_KEY?: string;
+  /** e.g. "Feedback <feedback@example.com>", on a domain verified in Resend. */
+  GRABBY_EMAIL_FROM?: string;
+  GRABBY_OWNER_EMAIL?: string;
 }
 
 interface ExecutionContext {
@@ -36,6 +44,9 @@ function setup(env: WorkerEnv) {
     storage: new D1Storage(env.DB!),
     limits: { maxImageBytes: MAX_IMAGE_BYTES },
     inbox: INBOX,
+    email: env.GRABBY_RESEND_KEY && env.GRABBY_EMAIL_FROM
+      ? { send: resendSender(env.GRABBY_RESEND_KEY, env.GRABBY_EMAIL_FROM, (m) => console.error(m)), owner: env.GRABBY_OWNER_EMAIL }
+      : undefined,
     alerts: { slack: env.GRABBY_SLACK_WEBHOOK, webhook: env.GRABBY_WEBHOOK_URL },
   });
   cached = { env, handle, problem };
